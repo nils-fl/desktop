@@ -179,12 +179,16 @@ impl Nimbra {
 
     /// The list as it is kept for the mailbox: without the threads cleared from it.
     pub(super) fn listed(&self) -> Vec<Mail> {
+        self.listed_rows().cloned().collect()
+    }
+
+    /// `listed`, without copying the rows.
+    pub(super) fn listed_rows(&self) -> impl Iterator<Item = &Mail> {
         self.mails
             .iter()
             .zip(&self.done)
             .filter(|(_, done)| !**done)
-            .map(|(mail, _)| mail.clone())
-            .collect()
+            .map(|(mail, _)| mail)
     }
 
     /// `listed` as the cache keeps it: without the messages' text and HTML of threads the
@@ -2400,14 +2404,7 @@ impl Nimbra {
                     .count();
                 let db = self.db_of(&id);
                 let store = self.store_of(&id);
-                (
-                    id,
-                    client,
-                    label,
-                    listing::all_inboxes_count(listed),
-                    db,
-                    store,
-                )
+                (id, client, label, listed, db, store)
             })
             .collect();
         let inbox = view == View::ALL_INBOXES;
@@ -2456,9 +2453,11 @@ impl Nimbra {
                 .into_iter()
                 .zip(stops)
                 .enumerate()
-                .map(|(order, ((id, client, label, count, db, store), stop))| {
+                .map(|(order, ((id, client, label, listed, db, store), stop))| {
                     let account = id.clone();
                     let ids = counted.clone();
+                    // From the server, only so far.
+                    let count = listing::all_inboxes_count(listed);
                     let listing = within_unless(&executor, stop, move || {
                         let (mut part, refills) = match db {
                             // Kept: the account's feed applied, then its kept rows.
@@ -2475,7 +2474,7 @@ impl Nimbra {
                                     &account,
                                     view,
                                     label.as_deref(),
-                                    count,
+                                    listed.max(listing::PAGE),
                                     messages,
                                 )?
                             }
@@ -2558,9 +2557,16 @@ impl Nimbra {
         let mut fresh = HashSet::new();
         let mut counted = Vec::new();
         let mut refilled = Vec::new();
-        for (id, result) in results {
+        for (id, mut result) in results {
             listing.answered += 1;
             answering.insert(id.clone());
+            if let Ok(((rows, next, _), ..)) = &mut result
+                && self.mailbox == view
+            {
+                let own = self.listed_rows().filter(|m| self.account_of(m) == id);
+                let from = self.all_next.get(&view).and_then(|pages| pages.get(&id));
+                *next = kept::with_rows_below(rows, next.take(), own, from);
+            }
             if let Ok((_, _, true)) = &result {
                 refilled.push(id.clone());
             }
@@ -2702,7 +2708,7 @@ impl Nimbra {
             let replaced: HashSet<String> = listing.carried.intersection(&fresh).cloned().collect();
             listing.carried.retain(|id| !replaced.contains(id));
             if !rows.is_empty() || !replaced.is_empty() {
-                // Late rows: in at their dates, with what is on screen held where it is.
+                // Late rows: in at their dates.
                 self.insert_late_rows(rows, &replaced, cx);
             }
         }
@@ -2742,7 +2748,6 @@ impl Nimbra {
         replaced: &HashSet<String>,
         cx: &mut Context<Self>,
     ) {
-        let anchor = self.list_anchor();
         let mut list = self.listed();
         crate::listing::replace_late(
             &mut list,
@@ -2752,9 +2757,6 @@ impl Nimbra {
             |m| m.timestamp_ms,
         );
         self.install(list, cx);
-        if let Some(anchor) = anchor {
-            self.hold_anchor(anchor);
-        }
     }
 
     /// The account shown's sidebar counts as the server has them, asked for at `stamp`
@@ -4272,7 +4274,7 @@ fn every_kept(
 ) -> anyhow::Result<(EveryPart, bool)> {
     let view = view.base();
     nimbra_core::mailstore::sync(client, db, &[])?;
-    let page = kept::page_of(client, db, view, label_id, None, count, messages)?;
+    let page = kept::rows_down_to(client, db, view, label_id, count, messages)?;
     let refills = kept::refills(&page, messages);
     let unread = listing::mailbox_count(client, view, label_id);
     let rows = page

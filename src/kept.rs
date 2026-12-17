@@ -125,6 +125,69 @@ pub(super) fn page_of(
     }
 }
 
+/// The most rows the store reads at once (`mailstore::page`).
+const MOST_AT_ONCE: usize = 500;
+
+/// A mailbox's newest rows, `count` of them however many that is: its first page
+/// (`page_of`), then on from it for as long as the store has them. Only the first page asks
+/// the server, so checking a long list costs no more requests than a short one. Blocking
+/// (network, unless the store has the first page).
+pub(super) fn rows_down_to(
+    client: &mail::Client,
+    db: &MailStore,
+    view: View,
+    label_id: Option<&str>,
+    count: usize,
+    messages: bool,
+) -> anyhow::Result<mailstore::Page> {
+    let first = count.min(MOST_AT_ONCE);
+    let mut page = page_of(client, db, view, label_id, None, first, messages)?;
+    let messages = messages && client.lists_messages();
+    while page.more && page.rows.len() < count {
+        let Some(cursor) = page.cursor.as_deref() else {
+            break;
+        };
+        let left = (count - page.rows.len()).min(MOST_AT_ONCE);
+        let stored = db.page_of(view, label_id, Some(cursor), left, messages)?;
+        page.more = !stored.end;
+        if stored.rows.is_empty() {
+            break;
+        }
+        page.rows.extend(stored.rows);
+        page.cursor = stored.cursor;
+    }
+    Ok(page)
+}
+
+/// A check's answer (`rows`, newest first, and where the page after them starts) with the
+/// rows of `listed` it did not reach: a page that came while it was on its way, or what is
+/// past the mail kept here. Those stay, and the list goes on from where it did (`from`).
+/// Nothing is added to an answer that has the whole mailbox, or is not from kept mail.
+pub(super) fn with_rows_below<'a>(
+    rows: &mut Vec<Mail>,
+    next: Option<String>,
+    listed: impl Iterator<Item = &'a Mail>,
+    from: Option<&String>,
+) -> Option<String> {
+    let next = next?;
+    let Some(last) = rows.last().map(|mail| mail.timestamp_ms) else {
+        return Some(next);
+    };
+    if as_kept(&next).is_none() {
+        return Some(next);
+    }
+    let known: HashSet<String> = rows.iter().filter_map(|mail| mail.id.clone()).collect();
+    let before = rows.len();
+    let below = listed.filter(|mail| {
+        mail.timestamp_ms <= last && mail.id.as_ref().is_some_and(|id| !known.contains(id))
+    });
+    rows.extend(below.cloned());
+    match from {
+        Some(from) if rows.len() > before => Some(from.clone()),
+        _ => Some(next),
+    }
+}
+
 /// Whether `page` (of `page_of`) is of a list of messages the store has just listed from
 /// the server: the account's fill, if it had finished, still has their All Mail to list
 /// (`Nimbra::refill`).
@@ -948,7 +1011,7 @@ impl Nimbra {
                 .counted
                 .is_none_or(|at| !at.stands(self.changes_seen()));
         let known_ids = listing::count_ids(self.labels.iter().map(|l| l.id.as_str()));
-        let depth = self.listed().len().clamp(listing::PAGE, 500);
+        let depth = self.listed().len().max(listing::PAGE);
         let messages = self.messages_in(view);
         // Once shown from the kept mail, checked against the server too, not only the
         // change feed: once a session, and at each reload.
@@ -1012,7 +1075,9 @@ impl Nimbra {
                     return;
                 }
                 match result {
-                    Ok((email, labels, (counts, count_after), rows, next, (changed, _))) => {
+                    Ok((email, labels, (counts, count_after), mut rows, next, (changed, _))) => {
+                        let from = this.next_pages.get(&view);
+                        let next = with_rows_below(&mut rows, next, this.listed_rows(), from);
                         this.check_failures = 0;
                         this.checked.insert(this.record_for(view), asked);
                         this.paged.insert(view);
@@ -1655,6 +1720,43 @@ mod tests {
         assert_eq!(ids, ["a1", "b1", "a2"]);
         assert_eq!(pages.get("a"), None);
         assert_eq!(pages.get("b").map(String::as_str), Some("pb2"));
+    }
+
+    fn ids(rows: &[Mail]) -> Vec<&str> {
+        rows.iter().filter_map(|mail| mail.id.as_deref()).collect()
+    }
+
+    #[test]
+    fn rows_a_check_did_not_reach_stay_and_the_list_goes_on_after_them() {
+        let listed = [("a", 3), ("b", 2), ("c", 1), ("d", 0)].map(|(id, at)| row(id, "", at));
+        let (checked, from) = (kept_token("checked"), kept_token("from"));
+        // New mail, and the answer stops at b: c and d stay.
+        let mut rows = vec![row("new", "", 50), row("a", "", 3), row("b", "", 2)];
+        let next = with_rows_below(&mut rows, Some(checked.clone()), listed.iter(), Some(&from));
+        assert_eq!(ids(&rows), ["new", "a", "b", "c", "d"]);
+        assert_eq!(next, Some(from.clone()));
+        // b is gone, and the answer went past it: it is not put back.
+        let mut rows = vec![row("a", "", 3), row("c", "", 1)];
+        let next = with_rows_below(&mut rows, Some(checked.clone()), listed.iter(), Some(&from));
+        assert_eq!(ids(&rows), ["a", "c", "d"]);
+        assert_eq!(next, Some(from.clone()));
+        // Nothing below it: the list goes on from the answer.
+        let mut rows = listed.to_vec();
+        let next = with_rows_below(&mut rows, Some(checked.clone()), listed.iter(), Some(&from));
+        assert_eq!((ids(&rows).len(), next), (4, Some(checked)));
+    }
+
+    #[test]
+    fn an_answer_with_the_whole_mailbox_or_from_the_server_stands_alone() {
+        let listed = [row("a", "", 3), row("b", "", 2), row("c", "", 1)];
+        let from = kept_token("from");
+        let mut rows = listed[..2].to_vec();
+        let next = with_rows_below(&mut rows, None, listed.iter(), Some(&from));
+        assert_eq!((ids(&rows), next), (vec!["a", "b"], None));
+        let mut rows = listed[..2].to_vec();
+        let server = Some("server".to_string());
+        let next = with_rows_below(&mut rows, server.clone(), listed.iter(), Some(&from));
+        assert_eq!((ids(&rows), next), (vec!["a", "b"], server));
     }
 
     #[test]

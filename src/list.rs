@@ -1896,7 +1896,7 @@ impl Nimbra {
     }
 
     /// The list's entries for the `visible` rows.
-    fn list_slots(&self, visible: &[usize]) -> Vec<Slot> {
+    pub(super) fn list_slots(&self, visible: &[usize]) -> Vec<Slot> {
         if self.in_sections() {
             return sectioned(
                 visible

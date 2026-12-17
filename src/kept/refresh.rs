@@ -104,15 +104,7 @@ impl Refresh {
             mailstore::relist_kept(client, db, self.view, label, self.messages)?;
         }
         let synced = mailstore::sync(client, db, wanted)?;
-        let page = super::page_of(
-            client,
-            db,
-            self.view,
-            label,
-            None,
-            self.depth,
-            self.messages,
-        )?;
+        let page = super::rows_down_to(client, db, self.view, label, self.depth, self.messages)?;
         let counts = match synced.counts {
             Some(counts) => counts,
             None if !after && self.count && (self.need_labels || page.fetched) => {

@@ -1247,8 +1247,10 @@ impl Nimbra {
     }
 
     /// Puts a new listing on screen, keeping downloaded thread contents, the open thread and
-    /// threads cleared in the meantime, then saves it.
+    /// threads cleared in the meantime, then saves it. Scrolled down, what is on screen
+    /// stays where it is (`list_anchor`).
     pub(super) fn install(&mut self, fresh: Vec<Mail>, cx: &mut Context<Self>) {
+        let anchor = self.list_anchor();
         let mut fresh = fresh;
         // With what was changed here and is not listed yet (`pending`): what left this
         // mailbox elsewhere is left out, but the rows cleared here stay for Undo.
@@ -1336,6 +1338,9 @@ impl Nimbra {
         }
         if self.done.get(self.selected) == Some(&true) {
             self.selected = self.visible().first().copied().unwrap_or(0);
+        }
+        if let Some(anchor) = anchor {
+            self.hold_anchor(anchor);
         }
         self.back.clear();
         self.forward.clear();

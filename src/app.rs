@@ -131,6 +131,9 @@ use list::*;
 #[cfg(test)]
 #[path = "app_tests.rs"]
 mod app_tests;
+#[cfg(test)]
+#[path = "place_tests.rs"]
+mod place_tests;
 #[path = "swiping.rs"]
 mod swiping;
 
