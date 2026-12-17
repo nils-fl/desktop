@@ -1526,3 +1526,119 @@ fn an_account_left_offline_keeps_its_changes_listed_until_they_go_out() {
         "gone once it went out"
     );
 }
+
+/// The window's next frames: each is drawn, and what it asked for with it.
+fn frames(cx: &mut gpui::VisualTestContext, n: usize) {
+    for _ in 0..n {
+        std::thread::sleep(Duration::from_millis(4));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+}
+
+#[test]
+fn a_row_held_at_the_sidebars_edge_scrolls_it() {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let mut app = gpui::TestAppContext::single();
+    let (_one, nimbra, cx) = open(&mut app);
+    // Too short for its rows: the sidebar scrolls.
+    cx.simulate_resize(gpui::size(px(1200.), px(420.)));
+    cx.run_until_parked();
+    let scroll = nimbra.read_with(cx, |nimbra, _| nimbra.sidebar_scroll.clone());
+    let view = scroll.bounds();
+    assert!(scroll.max_offset().y > px(0.), "more rows than fit");
+    // The first row that can be picked up.
+    let none = Modifiers::none();
+    let x = view.center().x;
+    let mut y = view.top() + px(50.);
+    loop {
+        assert!(y < view.bottom(), "a row to drag");
+        cx.simulate_mouse_down(point(x, y), MouseButton::Left, none);
+        cx.simulate_mouse_move(point(x, y + px(6.)), MouseButton::Left, none);
+        if cx.update(|_, cx| cx.has_active_drag()) {
+            break;
+        }
+        cx.simulate_mouse_up(point(x, y), MouseButton::Left, none);
+        y += px(10.);
+    }
+    // In the middle it stays where it is.
+    cx.simulate_mouse_move(view.center(), MouseButton::Left, none);
+    frames(cx, 4);
+    assert_eq!(scroll.offset().y, px(0.));
+    // Held still at the bottom it goes on scrolling, to the end and no further.
+    let bottom = point(x, view.bottom() - px(2.));
+    cx.simulate_mouse_move(bottom, MouseButton::Left, none);
+    frames(cx, 4);
+    let some = scroll.offset().y;
+    assert!(some < px(0.), "it scrolls down");
+    frames(cx, 4);
+    assert!(scroll.offset().y < some, "and on, with the pointer still");
+    for _ in 0..200 {
+        frames(cx, 1);
+    }
+    assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+    assert!(nimbra.read_with(cx, |nimbra, _| nimbra.sidebar_edge.is_none()));
+    // And back up, until it is let go.
+    cx.simulate_mouse_move(point(x, view.top() + px(2.)), MouseButton::Left, none);
+    frames(cx, 4);
+    let up = scroll.offset().y;
+    assert!(up > -scroll.max_offset().y, "it scrolls up");
+    cx.simulate_mouse_up(point(x, view.top() + px(2.)), MouseButton::Left, none);
+    frames(cx, 1);
+    let let_go = scroll.offset().y;
+    frames(cx, 4);
+    assert_eq!(scroll.offset().y, let_go, "let go, it stops");
+}
+
+#[test]
+fn a_folder_can_be_dropped_past_the_sidebars_bottom() {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let mut app = gpui::TestAppContext::single();
+    let (_one, _ids, nimbra, cx) = launched_with(&mut app, &[Fake::new("me@example.com")]);
+    cx.run_until_parked();
+    cx.simulate_resize(gpui::size(px(1200.), px(420.)));
+    // Folders as a tree: some are inside others.
+    nimbra.update(cx, |nimbra, cx| {
+        nimbra.labels = (0..30)
+            .map(|n| match n % 5 {
+                4 => mail::Label::new(format!("L{n}"), format!("Folder {:02}/Inside", n - 1)),
+                _ => mail::Label::new(format!("L{n}"), format!("Folder {n:02}")),
+            })
+            .collect();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let scroll = nimbra.read_with(cx, |nimbra, _| nimbra.sidebar_scroll.clone());
+    let (view, none) = (scroll.bounds(), Modifiers::none());
+    // The folders in view, with many more below.
+    scroll.set_offset(point(px(0.), px(-500.)));
+    nimbra.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let (x, end) = (view.center().x, scroll.max_offset().y);
+    assert!(end > px(700.), "folders out of view: {end:?}");
+    cx.simulate_mouse_down(view.center(), MouseButton::Left, none);
+    cx.simulate_mouse_move(
+        view.center() + point(px(0.), px(6.)),
+        MouseButton::Left,
+        none,
+    );
+    assert!(cx.update(|_, cx| cx.has_active_drag()), "a folder drags");
+    // Held at the bottom until the last folder is in view, and let go on it.
+    let last = point(x, view.bottom() - px(20.));
+    cx.simulate_mouse_move(last, MouseButton::Left, none);
+    for _ in 0..600 {
+        if scroll.offset().y == -end {
+            break;
+        }
+        frames(cx, 1);
+    }
+    assert_eq!(scroll.offset().y, -end);
+    cx.simulate_mouse_up(last, MouseButton::Left, none);
+    cx.run_until_parked();
+    let order = nimbra.read_with(cx, |nimbra, _| {
+        let order = nimbra.settings.sidebar_order.values().next().cloned();
+        order.expect("the folders in a new order")
+    });
+    assert_eq!(order.len(), 30);
+    assert_ne!(order.last().map(String::as_str), Some("L29"), "{order:?}");
+}

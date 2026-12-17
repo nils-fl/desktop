@@ -341,6 +341,47 @@ impl Nimbra {
         cx.notify();
     }
 
+    /// Something is dragged over the window: near the top or bottom edge of the sidebar's
+    /// rows, they start to scroll. `own` says it is one of those rows, which scroll under it.
+    pub(super) fn drag_over_sidebar<T>(
+        &mut self,
+        event: &gpui::DragMoveEvent<T>,
+        own: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let pointer = event.event.position;
+        let scrolls = event.bounds.contains(&pointer)
+            && crate::edge_scroll::scrolls(&self.sidebar_scroll, pointer.y, crate::ui::zoom());
+        if !scrolls {
+            self.sidebar_edge = None;
+        } else if self.sidebar_edge.is_none() {
+            self.sidebar_edge = Some(EdgeScroll {
+                at: std::time::Instant::now(),
+                own,
+            });
+            self.notify_sidebar(cx);
+        }
+    }
+
+    /// As the sidebar is drawn: a step of its scroll, while something is held near its edge
+    /// (`drag_over_sidebar`), and the next frame for the one after.
+    pub(super) fn scroll_sidebar_at_edge(&mut self, window: &mut Window, cx: &App) {
+        let Some(edge) = self.sidebar_edge.take().filter(|_| cx.has_active_drag()) else {
+            return;
+        };
+        let (now, pointer) = (std::time::Instant::now(), window.mouse_position());
+        let zoom = crate::ui::zoom();
+        let moved = crate::edge_scroll::step(&self.sidebar_scroll, pointer.y, zoom, now - edge.at);
+        if edge.own {
+            crate::glide::scrolled(moved, pointer);
+        }
+        // At the list's end it is over, until the pointer moves again.
+        if crate::edge_scroll::scrolls(&self.sidebar_scroll, pointer.y, zoom) {
+            self.sidebar_edge = Some(EdgeScroll { at: now, ..edge });
+            self.sidebar_frame(window);
+        }
+    }
+
     /// Hides a mailbox from the sidebar, or shows it again.
     pub(super) fn set_hidden(&mut self, view: View, hidden: bool, cx: &mut Context<Self>) {
         self.mark_hidden(view, hidden);
@@ -2418,6 +2459,15 @@ pub(super) const NAV_ROW: f32 = 30.;
 /// How long a sidebar section, or a label's labels, take to fold or unfold: as long as a
 /// message in a thread (`reading::FOLD_TIME`), so every fold moves alike.
 pub(super) const FOLD: Duration = Duration::from_millis((super::reading::FOLD_TIME * 1000.) as u64);
+
+/// The sidebar scrolling under something held near its top or bottom edge.
+#[derive(Clone, Copy)]
+pub(super) struct EdgeScroll {
+    /// When it last moved.
+    at: std::time::Instant,
+    /// Whether what is held is one of the sidebar's own rows.
+    own: bool,
+}
 
 /// An account being dragged to another place in the sidebar's Accounts.
 #[derive(Clone)]

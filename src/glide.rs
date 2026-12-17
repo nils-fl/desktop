@@ -349,6 +349,26 @@ fn track(list: &'static str, key: u64, bounds: Bounds<Pixels>, pointer: Point<Pi
     });
 }
 
+/// The rows being dragged among moved by `dy` under the `pointer`, as their list scrolled:
+/// the gap opens at the row now under it, and a card let go elsewhere flies back to where
+/// its row is now. Rows say where they are only as the pointer moves (`track`).
+pub fn scrolled(dy: Pixels, pointer: Point<Pixels>) {
+    if dy == px(0.) {
+        return;
+    }
+    LISTS.with(|lists| {
+        for l in lists.borrow_mut().values_mut().filter(|l| l.live) {
+            l.scrolled(dy, pointer);
+        }
+    });
+    LIVE.with(|live| {
+        if let Some(live) = live.borrow_mut().as_mut() {
+            live.scrolled += dy;
+            live.from.y += dy;
+        }
+    });
+}
+
 /// A list's rows while one of them is dragged, and as they slide back after.
 struct List {
     /// The row dragged, and the row whose place the gap is at.
@@ -366,6 +386,19 @@ struct List {
 }
 
 impl List {
+    /// Every row moved by `dy`, and the gap with them to the row under the `pointer`, or
+    /// back where it was over none (as `track` has it).
+    fn scrolled(&mut self, dy: Pixels, pointer: Point<Pixels>) {
+        for row in self.rows.values_mut() {
+            row.origin.y += dy;
+        }
+        self.to = self
+            .rows
+            .iter()
+            .find(|(_, row)| row.contains(&pointer))
+            .map_or(self.from, |(&key, _)| key);
+    }
+
     /// How far the row `key` slides: rows between the dragged one and the gap move up (or
     /// down) by the dragged row's place, the gap opening where it would go.
     fn shift(&self, key: u64) -> f32 {
@@ -595,6 +628,8 @@ struct Live {
     anchor: Point<Pixels>,
     /// Where the card was picked up (its top left), to fly back to.
     from: Point<Pixels>,
+    /// How far that place has moved since, as its list scrolled (`scrolled`).
+    scrolled: Pixels,
     pos: Point<Pixels>,
     scale: f32,
     morph: f32,
@@ -684,14 +719,15 @@ impl<C: Card> Render for Dragging<C> {
         let (grab, size) = (self.grab, self.size);
         LIVE.with(|live| {
             let mut live = live.borrow_mut();
-            let (small, landed) = live
+            let (small, landed, scrolled) = live
                 .as_ref()
-                .map_or((false, false), |l| (l.small, l.landed));
+                .map_or((false, false, px(0.)), |l| (l.small, l.landed, l.scrolled));
             *live = Some(Live {
                 window: id,
                 paint: Rc::new(move |pose| card.card(pose, grab, size)),
                 anchor,
-                from: motion.from,
+                from: motion.from + point(px(0.), scrolled),
+                scrolled,
                 pos,
                 scale,
                 morph,
@@ -926,6 +962,19 @@ mod tests {
     fn the_last_row_takes_the_space_from_the_one_before() {
         let l = list(4, 1);
         assert_eq!(l.shift(1), 30.);
+    }
+
+    #[test]
+    fn scrolled_the_gap_opens_at_the_row_now_under_the_pointer() {
+        // Row 1 held still over row 2, as the list scrolls up by two rows.
+        let mut l = list(1, 2);
+        let pointer = point(px(50.), px(70.));
+        l.scrolled(px(-60.), pointer);
+        assert_eq!(l.to, 4);
+        assert_eq!(l.landing(), Some(point(px(0.), px(60.))));
+        // Over no row, it is back where it was.
+        l.scrolled(px(-60.), pointer);
+        assert_eq!(l.to, 1);
     }
 
     /// A spring a little under-damped, as the settle and the slides are.

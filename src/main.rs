@@ -21,6 +21,7 @@ mod composer_place;
 mod csd;
 mod data;
 mod drag_scroll;
+mod edge_scroll;
 mod editor;
 mod erase;
 mod folders;

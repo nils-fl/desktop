@@ -1651,6 +1651,9 @@ pub struct Nimbra {
     /// top, and whether the current trackpad gesture started at the top.
     list_scroll: gpui::ScrollHandle,
     sidebar_scroll: gpui::ScrollHandle,
+    /// Something dragged near the sidebar's top or bottom edge scrolls it
+    /// (`sidebar::EdgeScroll`).
+    sidebar_edge: Option<sidebar::EdgeScroll>,
     /// When each mailbox was last checked, by its record.
     checked: HashMap<String, Asked>,
     /// When the sidebar's counts were last fetched (131 units, with 8 labels).
@@ -2258,6 +2261,7 @@ impl Nimbra {
             list_gen: 0,
             list_scroll: gpui::ScrollHandle::new(),
             sidebar_scroll: gpui::ScrollHandle::new(),
+            sidebar_edge: None,
             checked: HashMap::new(),
             counted: None,
             feed_changes: 0,
@@ -5156,9 +5160,24 @@ impl Nimbra {
                         .occlude()
                         .when(floating, |d| d.rounded(dp(radius)).bg(t.sidebar))
                         // Conversations dragged over it shrink, so its rows show past them.
-                        .on_drag_move::<drag_threads::DraggedThreads>(|event, _, _| {
-                            crate::glide::over_zone(event.bounds.contains(&event.event.position));
-                        })
+                        .on_drag_move::<drag_threads::DraggedThreads>(cx.listener(
+                            |this, event: &gpui::DragMoveEvent<_>, _, cx| {
+                                let over = event.bounds.contains(&event.event.position);
+                                crate::glide::over_zone(over);
+                                this.drag_over_sidebar(event, false, cx);
+                            },
+                        ))
+                        // Its own rows too: near its top or bottom edge, it scrolls.
+                        .on_drag_move::<sidebar::DraggedView>(cx.listener(
+                            |this, event: &gpui::DragMoveEvent<_>, _, cx| {
+                                this.drag_over_sidebar(event, true, cx);
+                            },
+                        ))
+                        .on_drag_move::<sidebar::DraggedAccountRow>(cx.listener(
+                            |this, event: &gpui::DragMoveEvent<_>, _, cx| {
+                                this.drag_over_sidebar(event, true, cx);
+                            },
+                        ))
                         // Moved up by the gap, so that docking shifts nothing vertically.
                         .child(
                             div()

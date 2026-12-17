@@ -79,7 +79,8 @@ pub(super) fn embed(pane: &Entity<PaneView>) -> impl IntoElement {
     pane.clone().cached(StyleRefinement::default().size_full())
 }
 
-fn sidebar(nimbra: &mut Nimbra, _: &mut Window, cx: &mut Context<Nimbra>) -> AnyElement {
+fn sidebar(nimbra: &mut Nimbra, window: &mut Window, cx: &mut Context<Nimbra>) -> AnyElement {
+    nimbra.scroll_sidebar_at_edge(window, cx);
     let t = nimbra.theme();
     let floating = nimbra.sidebar_floats();
     nimbra.sidebar(&t, floating, cx).into_any_element()
@@ -120,6 +121,24 @@ impl Nimbra {
         };
         window.on_next_frame(move |_, cx| {
             reader.update(cx, |_, cx| cx.notify()).ok();
+        });
+    }
+
+    /// Only the sidebar changed (where it is scrolled to): it alone is drawn again.
+    pub(super) fn notify_sidebar(&self, cx: &mut Context<Self>) {
+        match &self.panes {
+            Some(panes) => panes.sidebar.update(cx, |_, cx| cx.notify()),
+            None => cx.notify(),
+        }
+    }
+
+    /// The next frame for the sidebar alone, as `reader_frame` is for the reading pane.
+    pub(super) fn sidebar_frame(&self, window: &mut Window) {
+        let Some(sidebar) = self.panes.as_ref().map(|panes| panes.sidebar.downgrade()) else {
+            return window.request_animation_frame();
+        };
+        window.on_next_frame(move |_, cx| {
+            sidebar.update(cx, |_, cx| cx.notify()).ok();
         });
     }
 }
