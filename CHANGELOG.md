@@ -4,6 +4,7 @@
 
 ### New
 - **Microsoft 365 shared mailboxes.** In Settings › Accounts, a Microsoft account can add shared mailboxes you have Full Access to, such as support@ or billing@. Nimbra checks with Microsoft that it can open each one before adding it. Each shows under Shared in the sidebar with its Inbox, Sent and other folders, and its mail stays out of your own Inbox, All inboxes and notifications.
+- **Lines or stripes between messages.** Settings › Appearance › Between messages can set the list's messages apart with a thin line between them or a faint stripe behind every other one. None, the list as it was, stays the default. Thanks, [nils-fl](https://github.com/nils-fl).
 
 ### Changed
 - **No more Calendar, Contacts and Notes folders in Outlook accounts.** Microsoft's mail server also lists its calendars, contacts, notes, tasks, Outbox, Sync Issues and Conversation History as folders, which held no mail you could read. They no longer show in the sidebar or in Move to, in your own mailbox or in shared ones.
