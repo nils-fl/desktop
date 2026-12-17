@@ -1,5 +1,10 @@
 # Nimbra changelog
 
+## [Unreleased]
+
+### Fixed
+- **Changes in one account no longer wait on another's.** With more than one account, a slow server in one held back the changes you made in the others (Done, labels, moves), so mail marked done could come back to the inbox for a while before it went out. Each account's changes now go out on their own. Thanks, [nils-fl](https://github.com/nils-fl).
+
 ## [0.1.70] - 2026-12-17
 
 ### New
