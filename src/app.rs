@@ -1049,8 +1049,9 @@ pub struct Nimbra {
     jobs: queue::Jobs,
     /// Bumped whenever `jobs` changes, so Actions, if open, is drawn again.
     queue_gen: u64,
-    /// Requests about one thread each go out a few at a time (`turns.rs`).
-    turns: crate::turns::Turns,
+    /// Requests about one thread each go out a few at a time, each account's in a line of
+    /// its own (`turns.rs`).
+    turns: crate::turns::Lines,
     /// While an action on a selection is made: the changes it would start one by one,
     /// started together after (`start_steps`).
     gathering: Option<Vec<mailbox::Gathered>>,
@@ -1914,7 +1915,7 @@ impl Nimbra {
             steps: Steps::default(),
             jobs: queue::Jobs::default(),
             queue_gen: 0,
-            turns: crate::turns::Turns::default(),
+            turns: crate::turns::Lines::default(),
             gathering: None,
             labelling: None,
             must_show: None,

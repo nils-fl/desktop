@@ -2191,7 +2191,7 @@ impl Nimbra {
             return over;
         };
         let working = self.writes.begin();
-        let turn = self.turns.wait();
+        let turn = self.turns.wait(&account);
         cx.spawn(async move |this, cx| {
             let turn = turn.await;
             let write_down = going.write_down();
@@ -2330,7 +2330,7 @@ impl Nimbra {
             .filter_map(|(client, account, ids)| {
                 let going = self.going_out(&account, &ids, adding(&label_id), cx)?;
                 let working = self.writes.begin();
-                let turn = self.turns.wait();
+                let turn = self.turns.wait(&account);
                 let label_id = label_id.clone();
                 Some(cx.spawn(async move |this, cx| {
                     let turn = turn.await;

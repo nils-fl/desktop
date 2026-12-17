@@ -3618,7 +3618,7 @@ impl Nimbra {
             // In line now, behind the changes made before it (`turns.rs`), so what is made
             // after it (an Undo, which waits for it) never takes its place. What it waits
             // for (`after`) is ahead of it in line.
-            let turn = self.turns.wait();
+            let turn = self.turns.wait(&account);
             let after = after.clone();
             cx.spawn(async move |this, cx| {
                 let turn = turn.await;
