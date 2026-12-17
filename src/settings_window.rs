@@ -9,7 +9,7 @@ use super::settings_keys::{
     OptionNext, OptionPrev, PageNext, PagePrev, ShowPage, Stops,
 };
 use super::*;
-use crate::list_look::{Density, ListLook};
+use crate::list_look::{Density, ListLook, Separation};
 use crate::settings::{
     BadgeCount, MarkRead, NotificationAction, NotifyAbout, TextSize, ThemeChoice,
 };
@@ -3670,6 +3670,28 @@ impl SettingsWindow {
             cx,
             pick_look(|look, i| look.density = Density::ALL[i]),
         );
+        let separated = |separation: Separation| window_picture(t, ListLook { separation, ..look });
+        let separation_tiles = self.picture_tiles(
+            t,
+            "separation",
+            vec![
+                (t!("settings-separation-none"), separated(Separation::None)),
+                (
+                    t!("settings-separation-lines"),
+                    separated(Separation::Lines),
+                ),
+                (
+                    t!("settings-separation-stripes"),
+                    separated(Separation::Stripes),
+                ),
+            ],
+            Separation::ALL
+                .iter()
+                .position(|s| *s == look.separation)
+                .unwrap_or(0),
+            cx,
+            pick_look(|look, i| look.separation = Separation::ALL[i]),
+        );
         // On one line, the subject has no line of its own to take.
         let lines_row = (look.density == Density::Default || !look.no_split).then(|| {
             self.toggle(
@@ -3742,6 +3764,7 @@ impl SettingsWindow {
             group(t, Some(&t!("settings-inbox-type")), vec![inbox_tiles]),
             group(t, Some(&t!("settings-reading-pane")), vec![pane_tiles]),
             group(t, Some(&t!("settings-density")), vec![density_tiles]),
+            group(t, Some(&t!("settings-separation")), vec![separation_tiles]),
             group(
                 t,
                 None,
@@ -8931,6 +8954,7 @@ fn window_picture(t: &Theme, look: ListLook) -> Div {
     let ListLook {
         no_split,
         density,
+        separation,
         starred_first,
     } = look;
     // Beside the reading pane rows stay stacked, only closer together (`RowText`).
@@ -8941,7 +8965,7 @@ fn window_picture(t: &Theme, look: ListLook) -> Div {
         Density::Comfortable => (2, 4.),
         Density::Compact => (2, 2.),
     };
-    let list = list_picture(t, lines, pad, starred_first);
+    let list = list_picture(t, lines, pad, separation, starred_first);
     let content = if no_split {
         list
     } else {
@@ -8985,10 +9009,17 @@ fn window_picture(t: &Theme, look: ListLook) -> Div {
 }
 
 /// Rows of the message list in a picture: `lines` of text each (one: the subject beside
-/// the sender), `pad` above and below. Starred first, two starred rows go above the rest,
-/// each part under its section's title.
-fn list_picture(t: &Theme, lines: usize, pad: f32, starred_first: bool) -> Div {
-    let row = |starred: bool| {
+/// the sender), `pad` above and below, set apart as `separation` says. Starred first, two
+/// starred rows go above the rest, each part under its section's title.
+fn list_picture(
+    t: &Theme,
+    lines: usize,
+    pad: f32,
+    separation: Separation,
+    starred_first: bool,
+) -> Div {
+    // `n`: how many rows are above it.
+    let row = |n: usize, starred: bool| {
         let text = if lines == 1 {
             div()
                 .flex()
@@ -9013,8 +9044,24 @@ fn list_picture(t: &Theme, lines: usize, pad: f32, starred_first: bool) -> Div {
             .gap(dp(5.))
             .px(dp(7.))
             .py(dp(pad))
-            .border_b_1()
-            .border_color(t.border)
+            .relative()
+            .when(separation == Separation::Stripes && n % 2 == 1, |d| {
+                d.bg(t.stripe())
+            })
+            .when(
+                separation == Separation::Lines && n > 0 && !(starred_first && n == 2),
+                |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(dp(18.))
+                            .right(dp(7.))
+                            .h(dp(1.))
+                            .bg(t.border_strong),
+                    )
+                },
+            )
             .child(
                 div()
                     .flex_none()
@@ -9030,16 +9077,22 @@ fn list_picture(t: &Theme, lines: usize, pad: f32, starred_first: bool) -> Div {
             .flex_none()
             .px(dp(7.))
             .py(dp(4.))
+            .flex()
+            .items_center()
+            .gap(dp(4.))
             .child(bar(t.text2).w(dp(18.)))
+            .when(separation == Separation::Lines, |d| {
+                d.child(div().flex_1().h(dp(1.5)).bg(t.border_strong))
+            })
     };
     let list = div().flex().flex_col().overflow_hidden();
     if starred_first {
         list.child(title())
-            .children((0..2).map(|_| row(true)))
+            .children((0..2).map(|n| row(n, true)))
             .child(title())
-            .children((0..8).map(|_| row(false)))
+            .children((2..10).map(|n| row(n, false)))
     } else {
-        list.children((0..10).map(|_| row(false)))
+        list.children((0..10).map(|n| row(n, false)))
     }
 }
 

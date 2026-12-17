@@ -184,6 +184,10 @@ settings-density = Density
 settings-density-default = Default
 settings-density-comfortable = Comfortable
 settings-density-compact = Compact
+settings-separation = Between messages
+settings-separation-none = None
+settings-separation-lines = Lines
+settings-separation-stripes = Stripes
 settings-subject-own-line = Subject on its own line
 settings-subject-own-line-detail = In the message list, the start of the email goes under the subject.
 # Settings › Appearance: which buttons a conversation's row in the list shows under the pointer.

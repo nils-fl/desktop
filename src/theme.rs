@@ -480,6 +480,20 @@ impl Theme {
         }
     }
 
+    /// Behind every other message of a striped list (Settings › Appearance).
+    pub fn stripe(&self) -> Hsla {
+        self.hover
+    }
+
+    /// A striped list's row under the pointer: as far from a stripe as a stripe is from the
+    /// rows beside it.
+    pub fn hover_striped(&self) -> Hsla {
+        Hsla {
+            a: self.hover.a * 2.,
+            ..self.hover
+        }
+    }
+
     /// The theme in the sidebar: its own text, hover and lines that show on it (light
     /// ones on a dark sidebar), and with plain icons, every label in its plain colour.
     pub fn in_sidebar(self) -> Self {

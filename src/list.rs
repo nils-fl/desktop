@@ -3,7 +3,7 @@
 
 use super::finder::{found_preview, lit};
 use super::*;
-use crate::list_look::Density;
+use crate::list_look::{Density, Separation};
 use crate::when::Age;
 use nimbra_core::settings::RowButton;
 
@@ -932,7 +932,13 @@ impl Nimbra {
             )
     }
 
-    fn row(&self, t: &Theme, i: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Whether row `i` is lit as the open one (not while several are picked).
+    fn row_selected(&self, i: usize) -> bool {
+        i == self.selected && self.picked.len() < 2 && !self.aimless()
+    }
+
+    /// Row `i`, `striped` when it is every other one of a striped list.
+    fn row(&self, t: &Theme, i: usize, striped: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let m = &self.mails[i];
         // Snoozed here: a clock (a bell for a reminder) and the day it comes back.
         let snoozed = super::threads::snooze_of(
@@ -942,7 +948,7 @@ impl Nimbra {
             m.id.as_deref(),
         );
         let picked = self.picked.contains(&i);
-        let selected = i == self.selected && self.picked.len() < 2 && !self.aimless();
+        let selected = self.row_selected(i);
         // Every row has them under the pointer, each acting on its own row: the open one,
         // and the others too (they are not opened for it). Not while several are picked,
         // whose actions are the toolbar's, nor on a scheduled message.
@@ -950,7 +956,11 @@ impl Nimbra {
             && !self.in_scheduled()
             && !self.settings.row_buttons.is_empty();
         let scheduled_at = self.scheduled_draft_at(m);
-        let hover = t.hover;
+        let hover = if self.look.separation == Separation::Stripes {
+            t.hover_striped()
+        } else {
+            t.hover
+        };
         // How many characters fit on a row at the list's current width (the text is cut
         // with an ellipsis by character count, so this follows the resize handle).
         let text = self.row_text();
@@ -1108,6 +1118,7 @@ impl Nimbra {
                     .opacity(crate::theme::DISABLED)
                     .tooltip(crate::ui::tip(t.dark, t!("list-saving-to-drafts"), ""))
             })
+            .when(striped && !selected && !picked, |d| d.bg(t.stripe()))
             .when(selected || picked, |d| d.bg(t.selected))
             // Drawn over the row rather than as its border, which would take up space and
             // make the row (and those below it) jump.
@@ -1720,14 +1731,18 @@ impl Nimbra {
         let tallest = from_screen(window.viewport_size().height);
         let (range, above, below) =
             window_of(slots, scroll - OVERDRAW, scroll + tallest + OVERDRAW, row_h);
+        let lines = self.look.separation == Separation::Lines;
         let group = |age: Age| {
             div()
+                .flex()
                 .flex_none()
+                .items_center()
                 .h(dp(HEADER_H))
                 .pl(dp(14.))
                 .pt(dp(14.))
                 .pb(dp(6.))
-                .child(overline(age.heading(), t.faint))
+                .child(overline(age.heading(), t.faint).flex_none())
+                .when(lines, |d| d.child(line_beside_heading(t)))
         };
         // The group scrolled past stays pinned at the top until the next heading pushes it
         // out of view.
@@ -1751,6 +1766,10 @@ impl Nimbra {
                 )))
         });
         let first = range.start;
+        let separation = self.look.separation;
+        let text = self.row_text();
+        let striped = striped_rows(slots, range.clone());
+        let lit = |i: usize| self.row_selected(i) || self.picked.contains(&i);
         // The section the first entry built is in, for a folding section's rows.
         let mut section = slots[..first].iter().rev().find_map(|s| match *s {
             Slot::Section(section) => Some(section),
@@ -1793,15 +1812,37 @@ impl Nimbra {
                             section = Some(next);
                         }
                         let el = match *slot {
-                            Slot::Section(section) => self.section_heading(t, section, cx),
+                            Slot::Section(section) => {
+                                // A date heading right under it has the line for both.
+                                let dated =
+                                    matches!(slots.get(first + n + 1), Some(Slot::Header(_)));
+                                self.section_heading(t, section, lines && !dated, cx)
+                            }
                             Slot::Header(age) => group(age).into_any_element(),
-                            Slot::Row(i) => self.swipe_row(t, i, self.row(t, i, cx), window, cx),
+                            Slot::Row(i) => {
+                                let striped = separation == Separation::Stripes && striped[n];
+                                self.swipe_row(t, i, self.row(t, i, striped, cx), window, cx)
+                            }
                             // More is on its way: placeholder rows that breathe while the next
                             // page loads (it starts on its own as the end of the list comes near).
                             Slot::Waiting(n) => waiting_row(t, n),
                         };
                         let gap = if first + n > 0 { SLOT_GAP } else { 0. };
-                        let el = div().flex_none().pt(dp(gap)).child(el).into_any_element();
+                        // A lit row has an edge of its own: no line over or under it.
+                        let line = match (*slot, (first + n).checked_sub(1).map(|k| slots[k])) {
+                            _ if separation != Separation::Lines => None,
+                            (Slot::Row(i), Some(Slot::Row(over))) => {
+                                (!lit(i) && !lit(over)).then(|| line_between(t, text))
+                            }
+                            _ => None,
+                        };
+                        let el = div()
+                            .relative()
+                            .flex_none()
+                            .pt(dp(gap))
+                            .child(el)
+                            .children(line)
+                            .into_any_element();
                         // A section folding or unfolding: its rows shrink or grow as they fade.
                         match section
                             .filter(|_| !matches!(slot, Slot::Section(_)))
@@ -1866,7 +1907,13 @@ impl Nimbra {
 
     /// A section's heading: its title, as the groups' headings are, and the arrow that
     /// folds it, as a sidebar section's.
-    fn section_heading(&self, t: &Theme, section: Section, cx: &mut Context<Self>) -> AnyElement {
+    fn section_heading(
+        &self,
+        t: &Theme,
+        section: Section,
+        line: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let bright = t.text2;
         div()
             .id(("list-section", section as usize))
@@ -1891,6 +1938,7 @@ impl Nimbra {
                 self.fold_moving(section.fold_key())
                     .map(|n| ("list-section-arrow", 2 * n + section as usize)),
             ))
+            .when(line, |d| d.child(line_beside_heading(t).ml(dp(6.))))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(section, cx)))
             .into_any_element()
     }
@@ -2930,6 +2978,46 @@ pub(super) fn row_id(mail: &Mail, account: &str) -> usize {
     hash.finish() as usize
 }
 
+/// For each entry of `range`, whether a striped list shades it: every other message,
+/// counted from the top of the list and on past the headings. So a row keeps its stripe as
+/// the list scrolls, and the pattern is the same on both sides of a heading.
+fn striped_rows(slots: &[Slot], range: std::ops::Range<usize>) -> Vec<bool> {
+    let is_row = |slot: &Slot| matches!(slot, Slot::Row(_));
+    let mut above = slots[..range.start].iter().filter(|s| is_row(s)).count();
+    slots[range]
+        .iter()
+        .map(|slot| {
+            let row = is_row(slot);
+            above += usize::from(row);
+            row && above.is_multiple_of(2)
+        })
+        .collect()
+}
+
+/// The line beside a heading, from its text to where the rows' content ends: a little
+/// thicker than the ones between messages.
+pub(super) fn line_beside_heading(t: &Theme) -> Div {
+    div()
+        .flex_1()
+        .min_w(dp(0.))
+        .h(dp(1.5))
+        .ml(dp(10.))
+        .mr(dp(ROW_PAD))
+        .bg(t.border_strong)
+}
+
+/// The line between two messages, in the middle of the gap at the top of the second one's
+/// box: from where their text starts, as the avatars set themselves apart.
+pub(super) fn line_between(t: &Theme, text: RowText) -> Div {
+    div()
+        .absolute()
+        .top(dp((SLOT_GAP - 1.) / 2.))
+        .left(dp(ROW_PAD + text.avatar + ROW_PAD))
+        .right(dp(ROW_PAD))
+        .h(dp(1.))
+        .bg(t.border)
+}
+
 /// A placeholder row while the next page loads.
 fn waiting_row(t: &Theme, n: usize) -> AnyElement {
     let bar = |w: f32| div().h(dp(9.)).w(dp(w)).rounded_full().bg(t.hover);
@@ -3195,6 +3283,20 @@ mod tests {
             (0..50).map(|i| (i, if i < 3 { Age::Today } else { Age::LastWeek })),
             true,
         )
+    }
+
+    #[test]
+    fn stripes_alternate_past_headings_wherever_the_list_is_scrolled() {
+        let s = sample();
+        let all = striped_rows(&s, 0..s.len());
+        // Today's heading and its three rows, then last week's carry on from them.
+        assert_eq!(all[..7], [false, false, true, false, false, true, false]);
+        // The placeholders are no messages.
+        assert_eq!(all[s.len() - 2..], [false, false]);
+        for start in 0..s.len() {
+            assert_eq!(striped_rows(&s, start..s.len()), all[start..]);
+        }
+        assert!(striped_rows(&[], 0..0).is_empty());
     }
 
     #[test]

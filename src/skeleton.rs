@@ -10,6 +10,7 @@
 //! quietly being filled and not as mail.
 
 use super::*;
+use crate::list_look::Separation;
 
 /// The rows above EARLIER.
 const TODAY: usize = 4;
@@ -141,13 +142,19 @@ impl Nimbra {
                         .child(label)
                 }));
 
+        let separation = self.look.separation;
         let heading = |width: f32| {
             div()
+                .flex()
                 .flex_none()
+                .items_center()
                 .pl(dp(ROW_PAD))
                 .pt(dp(14.))
                 .pb(dp(6.))
-                .child(ink(px(width), 8., 12., soft))
+                .child(ink(px(width), 8., 12., soft).flex_none())
+                .when(separation == Separation::Lines, |d| {
+                    d.child(super::list::line_beside_heading(t))
+                })
         };
         // As the list draws its rows (`list.rs`): their density, and on one line the
         // sender's column.
@@ -224,7 +231,24 @@ impl Nimbra {
                 TODAY => Some(heading(44.).into_any_element()),
                 _ => None,
             };
-            before.into_iter().chain([wave(i, i as f32 / 14., row)])
+            // Set apart as the list's rows are, and not part of the wave.
+            let row = div()
+                .relative()
+                .flex_none()
+                .child(
+                    div()
+                        .rounded(dp(12.))
+                        .when(separation == Separation::Stripes && i % 2 == 1, |d| {
+                            d.bg(t.stripe())
+                        })
+                        .child(wave(i, i as f32 / 14., row)),
+                )
+                .when(
+                    separation == Separation::Lines && i != 0 && i != TODAY,
+                    |d| d.child(super::list::line_between(t, text).top(dp(-1.5))),
+                )
+                .into_any_element();
+            before.into_iter().chain([row])
         });
 
         div()
