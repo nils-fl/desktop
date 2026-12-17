@@ -50,6 +50,7 @@ labels-proton-labels = Etichette
 ## Notices after making or applying a label. { $name } is the label's name.
 
 labels-created = «{ $name }» creata.
+labels-moved = Spostata in «{ $name }»
 labels-labelled = Etichetta «{ $name }» applicata.
 labels-every-account-has = Ogni account ha già «{ $name }».
 labels-created-everywhere = «{ $name }» creata in ogni account.

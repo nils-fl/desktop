@@ -50,6 +50,7 @@ labels-proton-labels = Labels
 ## Notices after making or applying a label. { $name } is the label's name.
 
 labels-created = „{ $name }“ erstellt.
+labels-moved = Verschoben nach „{ $name }“
 labels-labelled = Mit „{ $name }“ gelabelt.
 labels-every-account-has = Jedes Konto hat „{ $name }“ bereits.
 labels-created-everywhere = „{ $name }“ in jedem Konto erstellt.

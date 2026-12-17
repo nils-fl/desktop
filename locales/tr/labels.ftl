@@ -50,6 +50,7 @@ labels-proton-labels = Etiketler
 ## Notices after making or applying a label. { $name } is the label's name.
 
 labels-created = “{ $name }” oluşturuldu.
+labels-moved = “{ $name }” konumuna taşındı
 labels-labelled = “{ $name }” etiketi uygulandı.
 labels-every-account-has = Tüm hesaplarda “{ $name }” zaten var.
 labels-created-everywhere = “{ $name }” tüm hesaplarda oluşturuldu.

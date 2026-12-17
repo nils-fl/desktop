@@ -50,6 +50,7 @@ labels-proton-labels = Etiketter
 ## Notices after making or applying a label. { $name } is the label's name.
 
 labels-created = Skapade ”{ $name }”.
+labels-moved = Flyttade till ”{ $name }”
 labels-labelled = Etiketterad ”{ $name }”.
 labels-every-account-has = Alla konton har redan ”{ $name }”.
 labels-created-everywhere = Skapade ”{ $name }” i alla konton.

@@ -94,6 +94,9 @@ mod first_sync;
 // Settings › Diagnostics: a report to copy or send to support.
 #[path = "diagnostics.rs"]
 mod diagnostics;
+// Labels and folders dragged among the sidebar's.
+#[path = "drag_labels.rs"]
+mod drag_labels;
 // Conversations dragged from the list onto the sidebar.
 #[path = "drag_threads.rs"]
 mod drag_threads;
@@ -1299,6 +1302,10 @@ pub struct Nimbra {
     /// Threads snoozed from a mailbox that keeps listing them (All Mail, Starred, a label,
     /// search results): what Undo puts back, as `Z` would for a row taken out.
     undo_in_place: Option<Vec<threads::InPlace>>,
+    /// A label dropped in another (`drag_labels`): where Undo puts it back.
+    undo_nested: Option<drag_labels::Nested>,
+    /// The label being dragged in the sidebar, for its rows to show where it would go.
+    dragged_label: Option<View>,
     /// Where each mailbox's next page starts, when Gmail has more.
     next_pages: HashMap<View, String>,
     /// Mailboxes whose next page could not be loaded: not asked again until a refresh.
@@ -2025,6 +2032,8 @@ impl Nimbra {
             waking: HashSet::new(),
             wake_failures: HashMap::new(),
             undo_in_place: None,
+            undo_nested: None,
+            dragged_label: None,
             next_pages: HashMap::new(),
             more_failed: HashSet::new(),
             body_failed: HashSet::new(),
@@ -5173,17 +5182,22 @@ impl Nimbra {
                             |this, event: &gpui::DragMoveEvent<_>, _, cx| {
                                 let over = event.bounds.contains(&event.event.position);
                                 crate::glide::over_zone(over);
+                                this.dragged_label = None;
                                 this.drag_over_sidebar(event, false, cx);
                             },
                         ))
                         // Its own rows too: near its top or bottom edge, it scrolls.
                         .on_drag_move::<sidebar::DraggedView>(cx.listener(
-                            |this, event: &gpui::DragMoveEvent<_>, _, cx| {
+                            |this, event: &gpui::DragMoveEvent<sidebar::DraggedView>, _, cx| {
+                                let view = event.drag(cx).view;
+                                this.dragged_label =
+                                    matches!(view.base(), View::Label(_)).then_some(view);
                                 this.drag_over_sidebar(event, true, cx);
                             },
                         ))
                         .on_drag_move::<sidebar::DraggedAccountRow>(cx.listener(
                             |this, event: &gpui::DragMoveEvent<_>, _, cx| {
+                                this.dragged_label = None;
                                 this.drag_over_sidebar(event, true, cx);
                             },
                         ))

@@ -836,6 +836,7 @@ impl Nimbra {
         self.details = None;
         self.open_when_listed = None;
         self.undo_in_place = None;
+        self.undo_nested = None;
         self.wake_failures.clear();
         self.search_opened = None;
         self.html_shown = None;

@@ -190,6 +190,30 @@ impl Nimbra {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(key, cx)))
     }
 
+    /// The title of the labels' `section`, taking one of them dropped there back to the top.
+    fn unnest_on(
+        &self,
+        title: Stateful<Div>,
+        section: &'static str,
+        hover: Hsla,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let can = self.dragged_label.is_some_and(|view| self.can_unnest(view));
+        title
+            .rounded(dp(NAV_RADIUS))
+            .can_drop(move |value, _, _| {
+                can && value
+                    .downcast_ref::<DraggedView>()
+                    .is_some_and(|d| d.section == section)
+            })
+            .drag_over::<DraggedView>(move |style, _, _, _| style.bg(hover))
+            .on_drop(cx.listener(|this, dragged: &DraggedView, _, cx| {
+                if this.nest_label(dragged.view, None, cx) {
+                    crate::glide::landed();
+                }
+            }))
+    }
+
     /// The sidebar's count of every account's `view`: each account's count of it summed,
     /// the one shown's from `counts` and the others' from the last listing of every
     /// account's mailboxes (their inboxes from `account_unread`, kept up all the time).
@@ -306,6 +330,30 @@ impl Nimbra {
         onto: View,
         cx: &mut Context<Self>,
     ) {
+        self.arrange_sidebar(section, dragged, onto, None, cx);
+    }
+
+    /// Puts the label `dragged` just above `onto`, or just `below` it, among those beside it.
+    pub(super) fn place_label(
+        &mut self,
+        dragged: View,
+        onto: View,
+        below: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.arrange_sidebar("labels", dragged, onto, Some(below), cx);
+    }
+
+    /// Moves `dragged` in its section's order: to the place of `onto`, or just above or
+    /// `below` it.
+    fn arrange_sidebar(
+        &mut self,
+        section: &'static str,
+        dragged: View,
+        onto: View,
+        below: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
         if dragged == onto {
             return;
         }
@@ -334,6 +382,11 @@ impl Nimbra {
             return;
         };
         let view = views.remove(from);
+        let to = match below {
+            None => to,
+            // Where `onto` is with the dragged one gone.
+            Some(below) => to - usize::from(from < to) + usize::from(below),
+        };
         views.insert(to, view);
         let order: Vec<String> = views.into_iter().filter_map(name).collect();
         self.settings.sidebar_order.insert(key, order);
@@ -1054,6 +1107,13 @@ impl Nimbra {
                 .into_any_element()
             })
         };
+        // Among labels, another can be dropped beside it or in it (`drag_labels`). Proton
+        // Mail Bridge's labels do not nest, nor is a shared mailbox's folder moved.
+        let nests = !matches!(section, "tags" | "shared");
+        let (open, place) = (
+            label.parent && !label.folded,
+            std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default())),
+        );
         let row = nav_in(t, icon_name, &shown, count, selected, tint, indent, fold)
             .id(("mailbox", view_key(view)))
             .on_click(cx.listener(move |this, _, _, cx| this.select_mailbox(view, cx)))
@@ -1090,6 +1150,7 @@ impl Nimbra {
                 dark: t.dark,
             },
             flat,
+            nests.then(|| (open, place.clone())),
             self.labels
                 .get(index)
                 .filter(|_| own)
@@ -1097,7 +1158,8 @@ impl Nimbra {
                 .map(|shared| shared.group.clone()),
             t.hover,
             cx,
-        );
+        )
+        .when(nests, |d| d.child(self.drop_mark(t, view, open, place, cx)));
         let row = self
             .cursor_on(
                 row,
@@ -1388,6 +1450,8 @@ impl Nimbra {
                 .into_iter()
                 .partition(|(row, ..)| holds.is_some() && row.label.inbox)
         };
+        // A nested label dropped on the title goes back to the top.
+        let labels_toggle = labels_toggle.when(!demo, |d| self.unnest_on(d, "labels", t.hover, cx));
         // Proton Mail Bridge's labels, in a Labels section of their own under its folders.
         let proton = !demo && bar.proton();
         let (label_lines, tag_lines): (Vec<LabelLine>, Vec<LabelLine>) = label_lines
@@ -1501,6 +1565,7 @@ impl Nimbra {
                 // As in a tree of labels: the inbox moves with those under it, which a gap
                 // of one row would not show.
                 holds != Some(section),
+                None,
                 None,
                 hover,
                 cx,
@@ -1904,12 +1969,11 @@ impl Nimbra {
                 // As a tree: nested labels under theirs, in their colour, folding away.
                 // Those inside the inbox are under the Inbox row; with none to be under,
                 // they come first, under a row of the inbox's own that folds them.
-                // Labels make room for one dragged past them only as a flat list: in a tree a
-                // label moves with those under it, which a gap of one row would not show.
-                let flat = label_lines.iter().all(|(row, ..)| row.label.depth == 0);
+                // One dragged past them can go inside them too, so they do not make room for it:
+                // a line, or the row lit, says where it goes (`drag_labels`).
                 d.children(inbox_head.flatten())
                     .children(label_lines.into_iter().filter_map(|line| {
-                        self.label_line(t, line, flat, say_folder, &cursor, "labels", cx)
+                        self.label_line(t, line, false, say_folder, &cursor, "labels", cx)
                     }))
             })
             // Proton Mail Bridge's labels: a section of their own, under its folders.
@@ -2543,11 +2607,18 @@ fn lifted_row(
 /// click still opens it: a drag starts only once the pointer moves). With `slides`, the
 /// section's rows make room for it as it is dragged past them (`glide::slot`). A shared
 /// mailbox's folders (section "shared") keep its order: they are not dragged, only dropped
-/// on, by conversations of that mailbox (`shared`, `drag_threads::accepts`).
+/// on, by conversations of that mailbox (`shared`, `drag_threads::accepts`). With `nests`, a
+/// label, where another goes depends on where it is let go on the row (`drag_labels`):
+/// whether its own labels show under it, and where the row is.
+#[allow(clippy::too_many_arguments)]
 fn draggable(
     row: Stateful<Div>,
     dragged: DraggedView,
     slides: bool,
+    nests: Option<(
+        bool,
+        std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    )>,
     shared: Option<String>,
     hover: Hsla,
     cx: &Context<Nimbra>,
@@ -2571,13 +2642,20 @@ fn draggable(
             })
     })
     // Without room made for it, the row it would take the place of shows.
-    .when(!slides, |d| {
+    .when(!slides && nests.is_none(), |d| {
         d.drag_over::<DraggedView>(move |style, _, _, _| style.bg(hover))
     })
     .drag_over::<DraggedThreads>(move |style, _, _, _| style.bg(hover))
-    .on_drop(cx.listener(move |this, dragged: &DraggedView, _, cx| {
-        crate::glide::landed();
-        this.move_in_sidebar(section, dragged.view, onto, cx);
+    .on_drop(cx.listener(move |this, dragged: &DraggedView, window, cx| {
+        let Some((open, place)) = &nests else {
+            crate::glide::landed();
+            this.move_in_sidebar(section, dragged.view, onto, cx);
+            return;
+        };
+        let at = (window.mouse_position().y, place.get());
+        if this.drop_label(dragged.view, onto, *open, at, cx) {
+            crate::glide::landed();
+        }
     }))
     .on_drop(
         cx.listener(move |this, dragged: &DraggedThreads, window, cx| {

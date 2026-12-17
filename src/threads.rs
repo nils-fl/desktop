@@ -393,6 +393,7 @@ impl Nimbra {
         });
         self.history_groups.push(targets.len());
         self.undo_in_place = None;
+        self.undo_nested = None;
         self.picked.clear();
         self.selected = self.visible().first().copied().unwrap_or(0);
         self.after_removed(cx);
@@ -552,6 +553,7 @@ impl Nimbra {
             // Undo cancels the snooze and puts back in the inbox what was there.
             if !in_place.is_empty() {
                 self.undo_in_place = Some(in_place);
+                self.undo_nested = None;
                 self.offer_undo(said, cx);
                 cx.notify();
                 return;
@@ -1509,6 +1511,7 @@ impl Nimbra {
         self.history.push(index);
         self.history_groups.push(1);
         self.undo_in_place = None;
+        self.undo_nested = None;
         if let Some(id) = self.mails[index].id.clone() {
             self.removed_by.insert(id, change);
         }
@@ -1547,6 +1550,7 @@ impl Nimbra {
                 || self.assistant_send_held()
                 || self.undo_unscheduled.is_some()
                 || self.undo_in_place.is_some()
+                || self.undo_nested.is_some()
                 || !self.history.is_empty())
     }
 
@@ -1571,6 +1575,11 @@ impl Nimbra {
                 composer.error = None;
             }
             self.unpark(serial, cx);
+            return;
+        }
+        // A label dropped in another goes back where it was.
+        if let Some(nested) = self.undo_nested.take() {
+            self.undo_nest(nested, cx);
             return;
         }
         // Threads snoozed where they stay listed: the snooze is cancelled.

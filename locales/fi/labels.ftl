@@ -50,6 +50,7 @@ labels-proton-labels = Tunnisteet
 ## Notices after making or applying a label. { $name } is the label's name.
 
 labels-created = Luotu ”{ $name }”.
+labels-moved = Siirretty: ”{ $name }”
 labels-labelled = Tunniste lisätty: ”{ $name }”.
 labels-every-account-has = Kaikilla tileillä on jo ”{ $name }”.
 labels-created-everywhere = Luotu ”{ $name }” kaikille tileille.

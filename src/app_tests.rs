@@ -1777,7 +1777,7 @@ fn a_folder_can_be_dropped_past_the_sidebars_bottom() {
     cx.simulate_resize(gpui::size(px(1200.), px(420.)));
     // Folders as a tree: some are inside others.
     nimbra.update(cx, |nimbra, cx| {
-        nimbra.labels = (0..30)
+        nimbra.labels = (0..31)
             .map(|n| match n % 5 {
                 4 => mail::Label::new(format!("L{n}"), format!("Folder {:02}/Inside", n - 1)),
                 _ => mail::Label::new(format!("L{n}"), format!("Folder {n:02}")),
@@ -1801,8 +1801,8 @@ fn a_folder_can_be_dropped_past_the_sidebars_bottom() {
         none,
     );
     assert!(cx.update(|_, cx| cx.has_active_drag()), "a folder drags");
-    // Held at the bottom until the last folder is in view, and let go on it.
-    let last = point(x, view.bottom() - px(20.));
+    // Held at the bottom until the last folder is in view, and let go on its lower edge.
+    let last = point(x, view.bottom() - px(12.));
     cx.simulate_mouse_move(last, MouseButton::Left, none);
     for _ in 0..600 {
         if scroll.offset().y == -end {
@@ -1817,6 +1817,159 @@ fn a_folder_can_be_dropped_past_the_sidebars_bottom() {
         let order = nimbra.settings.sidebar_order.values().next().cloned();
         order.expect("the folders in a new order")
     });
-    assert_eq!(order.len(), 30);
-    assert_ne!(order.last().map(String::as_str), Some("L29"), "{order:?}");
+    assert_eq!(order.len(), 31);
+    assert_eq!(order[29], "L30", "the dragged one is after it: {order:?}");
+}
+
+/// The app on an account with the folders `names`, and where each one's row is.
+fn with_folders<'a>(
+    app: &'a mut gpui::TestAppContext,
+    fake: &Arc<Fake>,
+    names: &[&str],
+) -> (
+    OneApp,
+    Entity<Nimbra>,
+    Vec<gpui::Point<gpui::Pixels>>,
+    &'a mut gpui::VisualTestContext,
+) {
+    use gpui::{Modifiers, point, px};
+    for name in names {
+        mail::Client::create_label(&**fake, name).expect("a folder");
+    }
+    let (one, _, nimbra, cx) = launched_with(app, std::slice::from_ref(fake));
+    cx.simulate_resize(gpui::size(px(1200.), px(1300.)));
+    let listed = mail::Client::labels(&**fake).expect("the folders");
+    nimbra.update(cx, |nimbra, cx| {
+        nimbra.labels = listed;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // Up from the end of the sidebar: the folders come last.
+    let view = nimbra.read_with(cx, |nimbra, _| nimbra.sidebar_scroll.bounds());
+    let mut rows: HashMap<String, Vec<f32>> = HashMap::new();
+    // On a row's icon, clear of the arrow that folds it.
+    let x = view.left() + px(30.);
+    let mut y = view.bottom() - px(2.);
+    while rows.len() < names.len() || rows.values().any(|ys| ys.len() < 13) {
+        assert!(y > view.top(), "every folder has a row: {rows:?}");
+        cx.simulate_click(point(x, y), Modifiers::none());
+        nimbra.update(cx, |nimbra, _| {
+            if let View::Label(index) = nimbra.mailbox {
+                let name = nimbra.labels[index].name.clone();
+                rows.entry(name).or_default().push(y.into());
+            }
+            nimbra.mailbox = View::Inbox;
+        });
+        y -= px(2.);
+    }
+    let middle = |ys: &Vec<f32>| ys.iter().sum::<f32>() / ys.len() as f32;
+    let at = names
+        .iter()
+        .map(|name| point(x, px(middle(&rows[*name]))))
+        .collect();
+    (one, nimbra, at, cx)
+}
+
+/// Drags what is at `from` to `to`, and lets it go there.
+fn drag(
+    cx: &mut gpui::VisualTestContext,
+    from: gpui::Point<gpui::Pixels>,
+    to: gpui::Point<gpui::Pixels>,
+) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let (left, none) = (MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_down(from, left, none);
+    cx.simulate_mouse_move(from + point(px(0.), px(6.)), left, none);
+    cx.simulate_mouse_move(to, left, none);
+    cx.simulate_mouse_move(to, left, none);
+    cx.simulate_mouse_up(to, left, none);
+    cx.run_until_parked();
+}
+
+/// The folders' names on the server, by name.
+fn folder_names(fake: &Fake) -> Vec<String> {
+    let labels = mail::Client::labels(fake).expect("the folders");
+    let mut names: Vec<String> = labels.into_iter().map(|l| l.name).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_folder_dropped_on_another_goes_inside_and_undo_takes_it_out() {
+    let mut app = gpui::TestAppContext::single();
+    let fake = Fake::new("me@example.com");
+    let (_one, nimbra, at, cx) = with_folders(&mut app, &fake, &["Bank", "Clients", "Tech"]);
+    drag(cx, at[0], at[2]);
+    assert_eq!(folder_names(&fake), ["Clients", "Tech", "Tech/Bank"]);
+    assert!(nimbra.read_with(cx, |nimbra, _| nimbra.can_undo()));
+    nimbra.update(cx, |nimbra, cx| nimbra.undo(cx));
+    cx.run_until_parked();
+    assert_eq!(folder_names(&fake), ["Bank", "Clients", "Tech"]);
+    assert!(!nimbra.read_with(cx, |nimbra, _| nimbra.can_undo()));
+}
+
+#[test]
+fn a_folder_dropped_on_anothers_edge_is_put_beside_it() {
+    use gpui::{point, px};
+    let mut app = gpui::TestAppContext::single();
+    let fake = Fake::new("me@example.com");
+    let (_one, nimbra, at, cx) = with_folders(&mut app, &fake, &["Bank", "Clients", "Tech"]);
+    let order = |cx: &mut gpui::VisualTestContext| {
+        nimbra.read_with(cx, |nimbra, _| {
+            let views = nimbra.sidebar_now().section("labels").into_iter();
+            let names = views.filter_map(|view| match view {
+                View::Label(index) => Some(nimbra.labels[index].name.clone()),
+                _ => None,
+            });
+            names.collect::<Vec<_>>()
+        })
+    };
+    drag(cx, at[0], at[2] - point(px(0.), px(12.)));
+    assert_eq!(order(cx), ["Clients", "Bank", "Tech"]);
+    // Where the rows are now: Clients, Bank, Tech.
+    drag(cx, at[0], at[2] + point(px(0.), px(12.)));
+    assert_eq!(order(cx), ["Bank", "Tech", "Clients"]);
+    drag(cx, at[2], at[0] - point(px(0.), px(12.)));
+    assert_eq!(order(cx), ["Clients", "Bank", "Tech"]);
+    // Only here: nothing is renamed, and there is nothing to undo.
+    assert_eq!(folder_names(&fake), ["Bank", "Clients", "Tech"]);
+    assert!(!nimbra.read_with(cx, |nimbra, _| nimbra.can_undo()));
+}
+
+#[test]
+fn a_nested_folder_dropped_on_the_title_goes_back_to_the_top() {
+    use gpui::{point, px};
+    let mut app = gpui::TestAppContext::single();
+    let fake = Fake::new("me@example.com");
+    let (_one, _nimbra, at, cx) = with_folders(&mut app, &fake, &["Clients", "Clients/Acme"]);
+    let title = at[0] - point(px(0.), px(30.));
+    // One at the top has nowhere to go from there.
+    drag(cx, at[0], title);
+    assert_eq!(folder_names(&fake), ["Clients", "Clients/Acme"]);
+    drag(cx, at[1], title);
+    assert_eq!(folder_names(&fake), ["Acme", "Clients"]);
+}
+
+#[test]
+fn a_folder_the_server_does_not_move_stays_where_it_was() {
+    let mut app = gpui::TestAppContext::single();
+    let fake = Fake::new("me@example.com");
+    let (_one, nimbra, at, cx) = with_folders(&mut app, &fake, &["Bank", "Tech", "Tech/Bank"]);
+    // Tech has a Bank already.
+    drag(cx, at[0], at[1]);
+    assert_eq!(folder_names(&fake), ["Bank", "Tech", "Tech/Bank"]);
+    // Nor does a folder go inside one of its own.
+    drag(cx, at[1], at[2]);
+    assert_eq!(folder_names(&fake), ["Bank", "Tech", "Tech/Bank"]);
+    // Offline, nothing changes here either.
+    fake.offline
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    drag(cx, at[2], at[0]);
+    fake.offline
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(folder_names(&fake), ["Bank", "Tech", "Tech/Bank"]);
+    nimbra.read_with(cx, |nimbra, _| {
+        assert!(nimbra.labels.iter().any(|l| l.name == "Tech/Bank"));
+        assert!(nimbra.undo_nested.is_none());
+    });
 }

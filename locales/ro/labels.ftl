@@ -50,6 +50,7 @@ labels-proton-labels = Etichete
 ## Notices after making or applying a label. { $name } is the label's name.
 
 labels-created = „{ $name }” a fost creată.
+labels-moved = Mutat în „{ $name }”
 labels-labelled = Etichetat cu „{ $name }”.
 labels-every-account-has = Toate conturile au deja „{ $name }”.
 labels-created-everywhere = „{ $name }” a fost creată în toate conturile.

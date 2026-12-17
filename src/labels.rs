@@ -231,13 +231,15 @@ impl Nimbra {
     /// `labels` (account, label id): one account's, or every account's by that name. The
     /// engine moves the labels inside it along, on every kind of account; each account's
     /// labels are listed again after, as those inside are renamed (and an IMAP folder's id
-    /// is its name). Folds in the sidebar go with them.
-    fn edit_label(
+    /// is its name). Folds in the sidebar go with them. Dropped there (`dropped`), Undo is
+    /// offered once it is done.
+    pub(super) fn edit_label(
         &mut self,
         labels: Vec<(String, String)>,
         old: String,
         name: String,
         color: Option<Option<String>>,
+        dropped: bool,
         cx: &mut Context<Self>,
     ) {
         let asked: Vec<(String, String, Arc<mail::Client>)> = labels
@@ -306,6 +308,14 @@ impl Nimbra {
                     this.counted = None;
                     this.save_settings(cx);
                     this.persist(cx);
+                    if dropped {
+                        this.offer_undo(t!("labels-moved", name = short(&name, 40)), cx);
+                        this.undo_nested = Some(drag_labels::Nested {
+                            accounts: renamed,
+                            now: name,
+                            was: old,
+                        });
+                    }
                 }
                 if let Some(error) = error {
                     this.fail(error, cx);
@@ -329,6 +339,7 @@ impl Nimbra {
         cx: &mut Context<Self>,
     ) {
         self.move_label_colors(account, &listed, old, new);
+        self.move_label_order(account, &listed, old, new);
         if account != self.account_id {
             if let Some(store) = self.other_stores.get(account)
                 && let Some(mut saved) = store.load::<Saved>("meta")
@@ -375,6 +386,37 @@ impl Nimbra {
         }
         for (_, to, color) in &moved {
             self.settings.set_label_color(account, to, Some(color));
+        }
+    }
+
+    /// The order `account`'s labels were dragged into keeps the places of `old` and the
+    /// labels inside it, under the ids they are `listed` by now (an IMAP folder's is its
+    /// name), as does All inboxes', by name.
+    fn move_label_order(&mut self, account: &str, listed: &[mail::Label], old: &str, new: &str) {
+        let moved: HashMap<String, String> = self
+            .labels_of(account)
+            .iter()
+            .filter_map(|label| {
+                let name = renamed_path(&label.name, old, new)?;
+                let to = listed.iter().find(|l| l.name == name)?;
+                Some((label.id.clone(), to.id.clone()))
+            })
+            .collect();
+        let orders = &mut self.settings.sidebar_order;
+        for id in orders
+            .get_mut(&format!("labels:{account}"))
+            .into_iter()
+            .flatten()
+        {
+            if let Some(to) = moved.get(id) {
+                *id = to.clone();
+            }
+        }
+        let (old, new) = (old.to_lowercase(), new.to_lowercase());
+        for name in orders.get_mut("labels:every").into_iter().flatten() {
+            if let Some(to) = renamed_path(name, &old, &new) {
+                *name = to;
+            }
         }
     }
 
@@ -1107,7 +1149,7 @@ impl Nimbra {
                 let recolor =
                     (self.label_color_of(&account, &label) != color.as_deref()).then_some(color);
                 if label.name != name {
-                    self.edit_label(vec![(account, id)], label.name, name, recolor, cx);
+                    self.edit_label(vec![(account, id)], label.name, name, recolor, false, cx);
                 } else if let Some(color) = recolor {
                     self.color_labels(vec![(account, id)], color, cx);
                 }
@@ -1122,7 +1164,7 @@ impl Nimbra {
                 let color = self.label_color.clone();
                 let recolor = (self.every_label_color(index) != color.as_deref()).then_some(color);
                 if old != name {
-                    self.edit_label(label.ids, old, name, recolor, cx);
+                    self.edit_label(label.ids, old, name, recolor, false, cx);
                 } else if let Some(color) = recolor {
                     self.color_labels(label.ids, color, cx);
                 }
@@ -2522,7 +2564,7 @@ use nimbra_core::listing::{label_order, same_labels};
 /// name starts with, then "/"), and its own part of the name; none and the whole name at
 /// the top. `names` may hold the inbox labels are kept inside (`with_holders`), matched in
 /// any case, as IMAP's INBOX is.
-fn parent_of(name: &str, names: &[&str]) -> (Option<String>, String) {
+pub(super) fn parent_of(name: &str, names: &[&str]) -> (Option<String>, String) {
     let mut path = name;
     while let Some((head, _)) = path.rsplit_once('/') {
         if listed(names, head) {
@@ -2558,7 +2600,7 @@ fn with_holders(mut names: Vec<&str>, proton: bool) -> Vec<&str> {
 
 /// Which of Proton Mail Bridge's Folders and Labels `name` is, or is in, and the rest of
 /// its name there (empty for that one itself).
-fn in_proton(name: &str) -> Option<(keyboard::Proton, &str)> {
+pub(super) fn in_proton(name: &str) -> Option<(keyboard::Proton, &str)> {
     keyboard::Proton::named(name)
         .map(|place| (place, ""))
         .or_else(|| keyboard::Proton::part(name))
@@ -2576,7 +2618,7 @@ pub(super) fn proton_shown(place: keyboard::Proton) -> String {
 /// On Proton Mail Bridge, whether the sheet can nest a label under `whole`: never under
 /// one of Bridge's labels (they do not nest), and an edited one only where it is, a folder
 /// in Folders and a label in Labels (Bridge does not turn one into the other).
-fn bridge_nest_ok(whole: &str, editing: Option<&str>) -> bool {
+pub(super) fn bridge_nest_ok(whole: &str, editing: Option<&str>) -> bool {
     let Some((place, rest)) = in_proton(whole) else {
         return false;
     };
@@ -2741,7 +2783,7 @@ pub(super) fn search_fold(text: &str) -> String {
 
 /// `name` once `old` is `new`: itself or a label inside it, moved along; `None` for any
 /// other.
-fn renamed_path(name: &str, old: &str, new: &str) -> Option<String> {
+pub(super) fn renamed_path(name: &str, old: &str, new: &str) -> Option<String> {
     if name == old {
         Some(new.to_string())
     } else {
@@ -3202,5 +3244,50 @@ mod blocked_tests {
         let list = crate::blocking::load(&store);
         assert!(list.senders.contains(&"spam@ads.example".to_string()));
         assert!(list.unblocked.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod moved_folder_tests {
+    use super::*;
+
+    #[test]
+    fn a_moved_folder_keeps_its_place_and_those_inside_it_go_along() {
+        let mut app = gpui::TestAppContext::single();
+        let (_one, nimbra, cx) = app_tests::open(&mut app);
+        // As IMAP has them: a folder's id is its name.
+        let folder = |name: &str| mail::Label::new(format!("folder:{name}"), name);
+        nimbra.update(cx, |nimbra, cx| {
+            let account = nimbra.account_id.clone();
+            let key = format!("labels:{account}");
+            nimbra.labels = ["Bank", "Bank/2026", "Tech"].map(folder).to_vec();
+            let order = ["folder:Tech", "folder:Bank/2026", "folder:Bank"];
+            let order = order.map(String::from).to_vec();
+            nimbra
+                .settings
+                .sidebar_order
+                .insert(key.clone(), order.clone());
+            let every = vec!["tech".into(), "bank".into(), "bank/2026".into()];
+            nimbra
+                .settings
+                .sidebar_order
+                .insert("labels:every".into(), every);
+
+            let listed = ["Tech", "Tech/Bank", "Tech/Bank/2026"].map(folder).to_vec();
+            nimbra.put_listed_labels(&account, listed, "Bank", "Tech/Bank", cx);
+            assert_eq!(
+                nimbra.settings.sidebar_order[&key],
+                ["folder:Tech", "folder:Tech/Bank/2026", "folder:Tech/Bank"]
+            );
+            assert_eq!(
+                nimbra.settings.sidebar_order["labels:every"],
+                ["tech", "tech/bank", "tech/bank/2026"]
+            );
+
+            // And back, as Undo has it.
+            let listed = ["Bank", "Bank/2026", "Tech"].map(folder).to_vec();
+            nimbra.put_listed_labels(&account, listed, "Tech/Bank", "Bank", cx);
+            assert_eq!(nimbra.settings.sidebar_order[&key], order);
+        });
     }
 }

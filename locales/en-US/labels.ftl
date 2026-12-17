@@ -52,6 +52,8 @@ labels-proton-labels = Labels
 ## Notices after making or applying a label. { $name } is the label's name.
 
 labels-created = Created “{ $name }”.
+# The Undo pill after dragging a label or folder into another: its whole new name ("Work/Clients").
+labels-moved = Moved to “{ $name }”
 labels-labelled = Labelled “{ $name }”.
 labels-every-account-has = Every account has “{ $name }” already.
 labels-created-everywhere = Created “{ $name }” in every account.

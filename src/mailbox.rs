@@ -328,6 +328,7 @@ impl Nimbra {
         self.server_search = None;
         self.open_when_listed = None;
         self.undo_in_place = None;
+        self.undo_nested = None;
         self.picked.clear();
         self.reader_idle = true;
         if self.is_demo() || matches!(self.status, Status::SignedOut | Status::SigningIn) {
@@ -397,6 +398,7 @@ impl Nimbra {
         self.history.clear();
         self.history_groups.clear();
         self.undo_in_place = None;
+        self.undo_nested = None;
         self.selected = 0;
         if found {
             self.loaded();

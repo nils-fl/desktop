@@ -50,6 +50,7 @@ labels-proton-labels = Мітки
 ## Notices after making or applying a label. { $name } is the label's name.
 
 labels-created = Створено «{ $name }».
+labels-moved = Переміщено до «{ $name }»
 labels-labelled = Додано мітку «{ $name }».
 labels-every-account-has = «{ $name }» уже є в кожному обліковому записі.
 labels-created-everywhere = «{ $name }» створено в кожному обліковому записі.

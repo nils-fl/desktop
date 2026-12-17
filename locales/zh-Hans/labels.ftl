@@ -50,6 +50,7 @@ labels-proton-labels = 标签
 ## Notices after making or applying a label. { $name } is the label's name.
 
 labels-created = 已创建“{ $name }”。
+labels-moved = 已移至“{ $name }”
 labels-labelled = 已添加标签“{ $name }”。
 labels-every-account-has = 所有账户都已有“{ $name }”。
 labels-created-everywhere = 已在所有账户中创建“{ $name }”。

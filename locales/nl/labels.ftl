@@ -50,6 +50,7 @@ labels-proton-labels = Labels
 ## Notices after making or applying a label. { $name } is the label's name.
 
 labels-created = “{ $name }” aangemaakt.
+labels-moved = Verplaatst naar “{ $name }”
 labels-labelled = Gelabeld met “{ $name }”.
 labels-every-account-has = Elk account heeft “{ $name }” al.
 labels-created-everywhere = “{ $name }” aangemaakt in elk account.

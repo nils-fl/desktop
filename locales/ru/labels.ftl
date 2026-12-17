@@ -50,6 +50,7 @@ labels-proton-labels = Ярлыки
 ## Notices after making or applying a label. { $name } is the label's name.
 
 labels-created = Создан ярлык «{ $name }».
+labels-moved = Перемещено в «{ $name }»
 labels-labelled = Добавлен ярлык «{ $name }».
 labels-every-account-has = Ярлык «{ $name }» уже есть во всех аккаунтах.
 labels-created-everywhere = Ярлык «{ $name }» создан во всех аккаунтах.

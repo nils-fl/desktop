@@ -50,6 +50,7 @@ labels-proton-labels = Etiketat
 ## Notices after making or applying a label. { $name } is the label's name.
 
 labels-created = U krijua “{ $name }”.
+labels-moved = U zhvendos te “{ $name }”
 labels-labelled = U etiketua “{ $name }”.
 labels-every-account-has = Çdo llogari e ka tashmë “{ $name }”.
 labels-created-everywhere = U krijua “{ $name }” në çdo llogari.

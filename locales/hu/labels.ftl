@@ -50,6 +50,7 @@ labels-proton-labels = Címkék
 ## Notices after making or applying a label. { $name } is the label's name.
 
 labels-created = Létrehozva: „{ $name }”.
+labels-moved = Áthelyezve ide: „{ $name }”
 labels-labelled = Címkézve: „{ $name }”.
 labels-every-account-has = Már minden fiókban megvan: „{ $name }”.
 labels-created-everywhere = Létrehozva minden fiókban: „{ $name }”.
