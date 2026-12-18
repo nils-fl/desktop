@@ -1195,9 +1195,11 @@ impl Nimbra {
         };
         let tinted = tinted.in_sidebar();
         let t = &tinted;
+        // Once a draw: it copies every label's id and name.
+        let bar = self.sidebar_now();
         let cursor = (self.pane == Pane::Sidebar)
             .then(|| {
-                let rows = self.sidebar_now().rows();
+                let rows = bar.rows();
                 rows.get(self.sidebar_cursor.min(rows.len().saturating_sub(1)))
                     .cloned()
             })
@@ -1226,7 +1228,7 @@ impl Nimbra {
         let split_toggle = self.section_toggle(t, "split", t!("sidebar-section-split"), cx);
         // An IMAP account: its inbox heads MAILBOX, and its labels are folders. Under All
         // inboxes, only when every account is.
-        let folders = !demo && self.sidebar_now().folders;
+        let folders = !demo && bar.folders;
         // Several accounts: All inboxes, and each account on its own.
         let many = !demo && self.settings.on_accounts().count() >= 2;
         let unread_of = |id: &str| -> u32 {
@@ -1422,7 +1424,6 @@ impl Nimbra {
             },
             cx,
         );
-        let bar = self.sidebar_now();
         // Labels kept inside the inbox ("INBOX/Work"): under the Inbox row of this section,
         // or (with no Inbox row) first in the Labels, under a row of the inbox's own.
         let holds = if demo { None } else { bar.inbox_holds() };

@@ -246,18 +246,23 @@ pub fn arrange(
     order: &[String],
     name: impl Fn(View) -> Option<String>,
 ) -> Vec<View> {
+    // Each name once, to the first of the defaults it names: an order is as long as the
+    // section, hundreds of labels, and the sidebar is arranged at every draw.
+    let mut named: std::collections::HashMap<String, View> =
+        std::collections::HashMap::with_capacity(defaults.len());
+    for view in defaults {
+        if let Some(name) = name(*view) {
+            named.entry(name).or_insert(*view);
+        }
+    }
     let mut placed: Vec<View> = order
         .iter()
-        .filter_map(|wanted| {
-            defaults
-                .iter()
-                .copied()
-                .find(|view| name(*view).as_deref() == Some(wanted.as_str()))
-        })
+        .filter_map(|wanted| named.get(wanted.as_str()).copied())
         .collect();
     placed.dedup();
+    let mut seen: std::collections::HashSet<View> = placed.iter().copied().collect();
     for view in defaults {
-        if !placed.contains(view) {
+        if seen.insert(*view) {
             placed.push(*view);
         }
     }
@@ -475,6 +480,13 @@ impl Sidebar<'_> {
                 None
             })
             .collect();
+        // Each label's own, in their order, rather than looked for among all of them.
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); views.len()];
+        for (c, p) in parent.iter().enumerate() {
+            if let Some(p) = p {
+                children[*p].push(c);
+            }
+        }
         let inbox = |i: usize| holder && inside_inbox(&names[i]).is_some();
         let proton = own && self.proton();
         let tag = |i: usize| proton && matches!(Proton::part(&names[i]), Some((Proton::Labels, _)));
@@ -495,7 +507,7 @@ impl Sidebar<'_> {
             .collect();
         stack.reverse();
         while let Some((i, depth, top, above)) = stack.pop() {
-            let under: Vec<usize> = (0..views.len()).filter(|c| parent[*c] == Some(i)).collect();
+            let under = std::mem::take(&mut children[i]);
             let fold_key = format!("fold:{key}:{}", names[i]);
             let name = match parent[i] {
                 Some(p) => names[i][names[p].len() + 1..].to_string(),
@@ -1138,6 +1150,84 @@ mod tests {
         }
         for view in [View::Label(0), View::Label(1), View::Label(5)] {
             assert!(!rows.contains(&Row::Mailbox(view)), "{view:?}");
+        }
+    }
+
+    #[test]
+    fn hundreds_of_labels_in_an_order_dragged_nest_as_few_do() {
+        let accounts = ids(1);
+        // A hundred labels with two under each, dragged into the opposite order.
+        let names: Vec<String> = (0..100)
+            .flat_map(|i| [format!("G{i}"), format!("G{i}/a"), format!("G{i}/b")])
+            .collect();
+        let label_ids: Vec<String> = (0..names.len()).map(|i| format!("L{i}")).collect();
+        let order = std::collections::HashMap::from([(
+            "labels:".to_string(),
+            label_ids.iter().rev().cloned().collect::<Vec<_>>(),
+        )]);
+        let bar = Sidebar {
+            labels: names.len(),
+            label_ids,
+            label_names: names,
+            order: &order,
+            ..sidebar(&accounts, &[], View::Inbox)
+        };
+        let tree = bar.label_tree();
+        let expected: Vec<(usize, String)> = (0..100)
+            .rev()
+            .flat_map(|i| [(0, format!("G{i}")), (1, "b".into()), (1, "a".into())])
+            .collect();
+        let got: Vec<(usize, String)> = tree.iter().map(|l| (l.depth, l.name.clone())).collect();
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn an_order_with_repeats_and_unknown_names_arranges_as_before() {
+        // As `arrange` was: each name to the first default it names, repeats side by side
+        // dropped, the rest in their default order.
+        fn before(
+            defaults: &[View],
+            order: &[String],
+            name: impl Fn(View) -> Option<String>,
+        ) -> Vec<View> {
+            let mut placed: Vec<View> = order
+                .iter()
+                .filter_map(|wanted| {
+                    defaults
+                        .iter()
+                        .copied()
+                        .find(|view| name(*view).as_deref() == Some(wanted.as_str()))
+                })
+                .collect();
+            placed.dedup();
+            for view in defaults {
+                if !placed.contains(view) {
+                    placed.push(*view);
+                }
+            }
+            placed
+        }
+        let defaults: Vec<View> = (0..6).map(View::Label).collect();
+        // Two labels share a name; one has none.
+        let name = |view: View| match view {
+            View::Label(5) => None,
+            View::Label(4) => Some("L1".to_string()),
+            View::Label(i) => Some(format!("L{i}")),
+            _ => None,
+        };
+        let orders: [&[&str]; 4] = [
+            &["L3", "L3", "L1", "gone", "L0", "L3"],
+            &["L1", "L1", "L2"],
+            &[],
+            &["gone", "L5", "L2", "L0", "L2"],
+        ];
+        for order in orders {
+            let order: Vec<String> = order.iter().map(|s| s.to_string()).collect();
+            assert_eq!(
+                arrange(&defaults, &order, name),
+                before(&defaults, &order, name),
+                "{order:?}"
+            );
         }
     }
 
