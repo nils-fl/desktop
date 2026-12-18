@@ -28,6 +28,7 @@
 - **A picture that failed to load is tried again.** A remote picture in an email that failed once wasn't asked for again until Nimbra restarted. It's now tried again when you open the conversation, and Nimbra lets go of old pictures once it holds many, so it uses less memory. Thanks, [nils-fl](https://github.com/nils-fl).
 - **Actions catches up as soon as you're back online.** Clicking the Offline pill now tries to connect at once instead of waiting up to 15 seconds, and Actions closes once you're back online with nothing left to send, so the Back online notice shows. Thanks, [kwinchester531](https://github.com/kwinchester531).
 - **A thread moved to another folder leaves the old one.** On servers that keep each email in one folder, such as Proton Mail Bridge, Move to left the thread in its old folder, with that folder's chip, until the next refresh or until you were back online. It now leaves at once. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- **Undo in All inboxes puts back the right account's thread.** With the same conversation in two accounts, undoing an action on one could act on the other's copy. Each copy is now undone on its own. Thanks, [nils-fl](https://github.com/nils-fl).
 
 ## [0.1.72] - 2026-12-18
 
