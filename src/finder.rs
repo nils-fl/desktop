@@ -502,10 +502,12 @@ pub(super) fn from_found(text: &str, words: &[String]) -> String {
         .rev()
         .nth(BEFORE)
         .map_or(0, |(at, _)| at);
-    // From the next word, not the middle of one.
+    // From the next word, not the middle of one: past the whole space, which may be wider
+    // than a byte (a no-break space).
     let from = text[start..]
-        .find(char::is_whitespace)
-        .map_or(start, |gap| start + gap + 1)
+        .char_indices()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(start, |(gap, space)| start + gap + space.len_utf8())
         .min(first.start);
     format!("…{}", &text[from..])
 }
@@ -2923,6 +2925,21 @@ mod tests {
         assert!(cut.starts_with('…') && cut.contains("needle") && cut.len() < long.len());
         assert_eq!(from_found("short needle", &words), "short needle");
         assert_eq!(from_found(&long, &[]), long);
+    }
+
+    #[test]
+    fn a_long_preview_cut_after_a_wide_space_starts_at_the_next_word() {
+        let words = vec!["needle".to_string()];
+        // A space of more than one byte (no-break, ideographic) where the cut looks for the
+        // next word.
+        for space in ['\u{a0}', '\u{3000}'] {
+            let long = format!("{}xx{space}next words before the needle", "a".repeat(60));
+            assert_eq!(
+                from_found(&long, &words),
+                "…next words before the needle",
+                "{space:?}"
+            );
+        }
     }
 
     fn row_from(sender: &str, to: &[&str], subject: &str) -> listing::Row {
