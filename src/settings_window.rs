@@ -1382,6 +1382,10 @@ impl Render for SettingsWindow {
                     this.blocked = None;
                     this.forget_usage();
                     cx.notify();
+                } else {
+                    // Gone to the back while a key was being typed: the app's keys were let
+                    // go for it (`start_record`), and the window in front needs them.
+                    this.end_record(cx);
                 }
             }));
         }

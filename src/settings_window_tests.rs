@@ -212,6 +212,38 @@ fn a_key_typed_for_a_shortcut_works_in_the_app() {
     assert_eq!(rows(cx), 0);
 }
 
+#[test]
+fn leaving_settings_while_a_key_is_being_typed_gives_the_app_its_keys_back() {
+    let mut app = gpui::TestAppContext::single();
+    let (_one, _, nimbra, cx) = launched_with(&mut app, &[server_with("me@work.example", "w1")]);
+    let settings = open_settings(&nimbra, cx);
+    // In front, as it is once opened.
+    cx.cx
+        .update_window(settings.into(), |_, window, _| window.activate_window())
+        .expect("the Settings window is open");
+    cx.run_until_parked();
+    // Shortcuts › Mark done: its keys pressed, waiting for a key to be typed.
+    keys(settings, cx, "cmd-9");
+    press(settings, cx, "sc-keys-mark-done", "space");
+    let typing = |cx: &mut VisualTestContext| {
+        settings
+            .read_with(cx, |settings, _| settings.record.is_some())
+            .expect("the Settings window is open")
+    };
+    assert!(typing(cx));
+    // The app's window clicked instead: no key is typed, and E marks the open thread done.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert!(
+        !typing(cx),
+        "typing a key ended as Settings went to the back"
+    );
+    crate::app::app_tests::open_the_top(cx);
+    cx.simulate_keystrokes("e");
+    cx.run_until_parked();
+    assert_eq!(nimbra.read_with(cx, |n, _| n.visible().len()), 0);
+}
+
 /// Composing, with a new signature for the account holding `html`.
 fn a_signature(
     settings: WindowHandle<SettingsWindow>,
