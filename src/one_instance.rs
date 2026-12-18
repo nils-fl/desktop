@@ -105,6 +105,9 @@ mod platform {
 
     /// At most this much is read from a second Nimbra: a few links.
     const MOST: u64 = 64 * 1024;
+    /// A launch says what it has at once: one that stalls is left after this long, so the
+    /// launches after it still get through.
+    const SAYING: std::time::Duration = std::time::Duration::from_secs(2);
     /// A line that hands over the second launch's activation token (`activation`). Not a
     /// link, so a Nimbra from before it took tokens passes over it.
     const TOKEN: &str = "activation-token ";
@@ -166,6 +169,9 @@ mod platform {
             .name("nimbra-one-instance".into())
             .spawn(move || {
                 for stream in listener.incoming().flatten() {
+                    if stream.set_read_timeout(Some(SAYING)).is_err() {
+                        continue;
+                    }
                     let mut text = String::new();
                     if stream.take(MOST).read_to_string(&mut text).is_err() {
                         continue;
