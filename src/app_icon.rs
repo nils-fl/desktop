@@ -156,8 +156,10 @@ pub fn choose(key: &str) {
     CURRENT.with(|current| current.set(choice.key));
     show(choice);
     tell_dock(choice.key);
-    let key = choice.key;
-    std::thread::spawn(move || save(key));
+    if crate::window_frame::kept() {
+        SAVING.set(choice.key);
+        std::thread::spawn(save);
+    }
 }
 
 /// The Dock tile plug-in (macos/DockTile) keeps the icon on the Dock while Nimbra is
@@ -255,19 +257,19 @@ fn load() -> Option<String> {
         .map(|kept| kept.icon)
 }
 
-/// Blocking: call it off the main thread.
-fn save(key: &str) {
-    if !crate::window_frame::kept() {
-        return;
-    }
+/// The choice to keep: the last pick wins, whichever save finishes last.
+static SAVING: crate::folders::Latest<&'static str> = crate::folders::Latest::new();
+
+/// Keeps the newest choice. Blocking: off the main thread.
+fn save() {
     let Some(path) = path() else {
         return;
     };
-    let written = serde_json::to_vec(&Kept {
-        icon: key.to_string(),
-    })
-    .map_err(std::io::Error::other)
-    .and_then(|json| crate::folders::write_whole(&path, &json));
+    let written = SAVING.write(&path, |key| {
+        serde_json::to_vec(&Kept {
+            icon: key.to_string(),
+        })
+    });
     if written.is_err() {
         eprintln!("nimbra: could not save the app icon");
     }

@@ -36,16 +36,17 @@ fn parse(bytes: &[u8]) -> SidebarPrefs {
     serde_json::from_slice(bytes).unwrap_or_default()
 }
 
+/// The preferences to save: the last change wins, whichever save finishes last.
+static SAVING: crate::folders::Latest<SidebarPrefs> = crate::folders::Latest::new();
+
 /// Saves them off the main thread, written whole or not at all.
 pub fn save(prefs: SidebarPrefs) {
     let Some(path) = path().filter(|_| crate::window_frame::kept()) else {
         return;
     };
+    SAVING.set(prefs);
     std::thread::spawn(move || {
-        let written = serde_json::to_vec(&prefs)
-            .map_err(std::io::Error::other)
-            .and_then(|json| crate::folders::write_whole(&path, &json));
-        if written.is_err() {
+        if SAVING.write(&path, serde_json::to_vec).is_err() {
             eprintln!("nimbra: could not save the sidebar's preferences");
         }
     });

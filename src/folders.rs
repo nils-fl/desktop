@@ -75,6 +75,56 @@ pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> 
     std::fs::rename(&partial, path)
 }
 
+/// A setting saved off the main thread, so the last change is the one on disk: each change
+/// is set here in the order it is made (`set`, on the caller's thread), and each save
+/// writes the newest one there when it runs (`write`). Saves that finish out of order then
+/// still leave the newest value, where writing the value each save was started with would
+/// leave whichever finished last.
+pub struct Latest<T> {
+    value: std::sync::Mutex<Option<T>>,
+    writing: std::sync::Mutex<()>,
+}
+
+impl<T: Clone> Latest<T> {
+    pub const fn new() -> Self {
+        Latest {
+            value: std::sync::Mutex::new(None),
+            writing: std::sync::Mutex::new(()),
+        }
+    }
+
+    /// The change just made: what the next `write` saves.
+    pub fn set(&self, value: T) {
+        *self
+            .value
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(value);
+    }
+
+    /// Writes the newest value to `path` (as `encode` makes it), whole; nothing when none
+    /// was set. Blocking: call it off the main thread.
+    pub fn write(
+        &self,
+        path: &std::path::Path,
+        encode: impl FnOnce(&T) -> serde_json::Result<Vec<u8>>,
+    ) -> std::io::Result<()> {
+        let _one = self
+            .writing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let newest = self
+            .value
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some(newest) = newest else {
+            return Ok(());
+        };
+        let bytes = encode(&newest).map_err(std::io::Error::other)?;
+        write_whole(path, &bytes)
+    }
+}
+
 /// Where saved attachments go: the user's Downloads folder.
 pub fn downloads() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
@@ -121,5 +171,51 @@ mod tests {
             !path.with_extension("json.partial").exists(),
             "nothing left half written"
         );
+    }
+
+    #[test]
+    fn a_save_that_runs_late_still_writes_the_last_change() {
+        let path = super::data_file("latest/one.json").expect("the tests' data folder");
+        let latest = super::Latest::new();
+        let encode = |v: &&str| Ok(v.as_bytes().to_vec());
+        latest.set("first");
+        latest.set("second");
+        // The save started for the second change runs first...
+        latest.write(&path, encode).expect("written");
+        // ...and the one started for the first change runs after it.
+        latest.write(&path, encode).expect("written");
+        assert_eq!(std::fs::read(&path).expect("read back"), b"second");
+    }
+
+    #[test]
+    fn a_save_held_up_with_an_older_change_does_not_write_over_a_newer_one() {
+        use std::sync::mpsc::channel;
+        static LATEST: super::Latest<&str> = super::Latest::new();
+        let path = super::data_file("latest/two.json").expect("the tests' data folder");
+        LATEST.set("first");
+        let (reading, read) = channel();
+        let (release, released) = channel::<()>();
+        let older = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                LATEST.write(&path, move |v| {
+                    reading.send(()).unwrap();
+                    released.recv().unwrap();
+                    Ok(v.as_bytes().to_vec())
+                })
+            })
+        };
+        // The older save has the first change in hand when the second is made and saved.
+        read.recv().unwrap();
+        LATEST.set("second");
+        let newer = {
+            let path = path.clone();
+            std::thread::spawn(move || LATEST.write(&path, |v| Ok(v.as_bytes().to_vec())))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        release.send(()).unwrap();
+        older.join().unwrap().expect("written");
+        newer.join().unwrap().expect("written");
+        assert_eq!(std::fs::read(&path).expect("read back"), b"second");
     }
 }
