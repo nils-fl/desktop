@@ -23,6 +23,7 @@
 - **The last sidebar or app icon change is the one kept.** Two quick changes to the sidebar or the app icon could leave the first one saved. The newest one now always wins. Thanks, [nils-fl](https://github.com/nils-fl).
 - **A forgotten assistant loses its tools at once.** Forgetting an assistant in Settings › Assistants MCP while it was connected left its tools working until it reconnected. Its calls are now refused right away, and if Forget can't be saved, the page says so. Thanks, [nils-fl](https://github.com/nils-fl).
 - **The assistants' server starts again after a failed start.** If Nimbra's MCP server couldn't start, turning it off and on in Settings › Assistants MCP did nothing until Nimbra restarted. It now tries again. Thanks, [nils-fl](https://github.com/nils-fl).
+- **A Mac update counts as ready only once it's fully checked.** An update cut short while it was being prepared could be taken as ready. It now counts only after its signature and version pass, and its signature is checked again right before it replaces Nimbra. Thanks, [nils-fl](https://github.com/nils-fl).
 
 ## [0.1.72] - 2026-12-18
 
