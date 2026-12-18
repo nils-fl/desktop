@@ -1304,13 +1304,43 @@ fn an_account_left_before_its_labels_were_read_keeps_those_known_in_all_inboxes(
     go(&ids[0], &nimbra, cx);
     // Shown again, and left with none listed (offline, its store not read for them).
     go(&ids[1], &nimbra, cx);
-    nimbra.update(cx, |nimbra, _| nimbra.labels.clear());
+    nimbra.update(cx, |nimbra, _| {
+        nimbra.labels.clear();
+        nimbra.labels_listed = false;
+    });
     go(&ids[0], &nimbra, cx);
     nimbra.update(cx, |nimbra, cx| {
         nimbra.select_mailbox(View::ALL_INBOXES, cx)
     });
     cx.run_until_parked();
     assert_eq!(every_label_names(&nimbra, cx), ["Travel"]);
+}
+
+#[test]
+fn an_account_left_with_its_last_label_deleted_brings_none_to_all_inboxes() {
+    let (work, home) = (
+        server_with("me@work.example", "w1"),
+        server_with("me@home.example", "h1"),
+    );
+    let old = mail::Client::create_label(&*home, "Old").expect("a label");
+    let mut app = gpui::TestAppContext::single();
+    let (_one, ids, nimbra, cx) = launched_with(&mut app, &[work, home]);
+    let go = |id: &str, nimbra: &Entity<Nimbra>, cx: &mut gpui::VisualTestContext| {
+        nimbra.update(cx, |nimbra, cx| {
+            nimbra.go_to_row(SidebarRow::Account(id.to_string()), cx)
+        });
+        cx.run_until_parked();
+    };
+    go(&ids[1], &nimbra, cx);
+    nimbra.update(cx, |nimbra, cx| nimbra.delete_label(old.id.clone(), cx));
+    cx.run_until_parked();
+    assert!(nimbra.read_with(cx, |nimbra, _| nimbra.labels.is_empty()));
+    go(&ids[0], &nimbra, cx);
+    nimbra.update(cx, |nimbra, cx| {
+        nimbra.select_mailbox(View::ALL_INBOXES, cx)
+    });
+    cx.run_until_parked();
+    assert!(every_label_names(&nimbra, cx).is_empty());
 }
 
 #[test]

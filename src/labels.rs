@@ -92,6 +92,7 @@ impl Nimbra {
     /// empty, and `refresh_labels` waits its few minutes.
     pub(super) fn take_listing_labels(&mut self, labels: Vec<mail::Label>) {
         self.labels = labels;
+        self.labels_listed = true;
         if self.kind_of(&self.account_id) == Some(AccountKind::Jmap) {
             self.labels_asked = Some((std::time::Instant::now(), self.account_gen));
         }
@@ -145,6 +146,7 @@ impl Nimbra {
                     forget(this);
                     return;
                 }
+                this.labels_listed = true;
                 // Kept in an order from before (`label_order`): put in order.
                 if same_labels(&this.labels, &listed)
                     && this.labels.is_sorted_by_key(|l| label_order(&l.name))
@@ -358,6 +360,7 @@ impl Nimbra {
             _ => None,
         };
         self.change_labels(|labels| *labels = listed, cx);
+        self.labels_listed = true;
         if let Some(name) = open
             && let Some(index) = self.labels.iter().position(|l| l.name == name)
             && self.mailbox != View::Label(index)

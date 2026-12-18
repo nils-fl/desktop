@@ -1154,6 +1154,7 @@ impl Nimbra {
                 self.counts.extend(newer.clone());
             }
             self.labels = saved.labels;
+            self.labels_listed = true;
             self.synced_to = saved.synced_to;
         }
         // A fresh JMAP inbox already requests the folders with its sync point.
@@ -3001,6 +3002,7 @@ impl Nimbra {
             self.outbox_pending = None;
             self.counts.clear();
             self.labels.clear();
+            self.labels_listed = false;
             self.forget_checked();
             if let Some(client) = &self.connection {
                 client.forget_rows();

@@ -770,12 +770,12 @@ impl Nimbra {
                     );
                 }
                 self.other_stores.insert(self.account_id.clone(), store);
-                // Its labels as listed while it was shown, for every account's mailboxes:
-                // what its store is being given (`persist`), without reading it back. None
-                // when its store never opened while it was shown: what was known stays.
-                if !self.labels.is_empty() {
-                    self.account_labels
-                        .insert(self.account_id.clone(), std::mem::take(&mut self.labels));
+                // Its labels as read or listed while it was shown, for every account's
+                // mailboxes, even none left: without reading its store back. When they never
+                // were, what was known stays.
+                let labels = std::mem::take(&mut self.labels);
+                if std::mem::take(&mut self.labels_listed) {
+                    self.account_labels.insert(self.account_id.clone(), labels);
                     self.labels_whole.insert(self.account_id.clone());
                 }
                 // Its list as kept here, which is its store's (changes are handed over).
@@ -825,6 +825,7 @@ impl Nimbra {
         self.cache.clear();
         self.counts.clear();
         self.labels.clear();
+        self.labels_listed = false;
         self.synced_to.clear();
         self.scheduled.clear();
         self.sending_scheduled.clear();
