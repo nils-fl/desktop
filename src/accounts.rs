@@ -564,10 +564,13 @@ impl Nimbra {
                     let inbox_empty = crate::store::Store::saved_empty(&key, &inbox_record);
                     let db = Self::open_db(&store, window);
                     let tally = store.load::<crate::tally::Kept>(crate::tally::RECORD);
-                    anyhow::Ok((store, waiting, snoozed, inbox_empty, db, tally))
+                    // Its labels as its store last kept them, for every account's mailboxes:
+                    // read here, as the window waits on nothing it reads (`refresh_every_labels`).
+                    let labels = store.load::<Saved>("meta").map(|saved| saved.labels);
+                    anyhow::Ok((store, waiting, snoozed, inbox_empty, db, tally, labels))
                 })
                 .await;
-            let Ok((store, waiting, snoozed, inbox_empty, db, tally)) = opened else {
+            let Ok((store, waiting, snoozed, inbox_empty, db, tally, labels)) = opened else {
                 return;
             };
             this.update(cx, |this, cx| {
@@ -579,6 +582,10 @@ impl Nimbra {
                         cx.notify();
                     }
                     this.other_stores.insert(account.clone(), store);
+                    if let Some(labels) = labels {
+                        this.read_labels(&account, labels);
+                        cx.notify();
+                    }
                     // Its counts last known, until its first check: in the sidebar, its
                     // row and the badge from launch.
                     if let Some(kept) = tally {
@@ -763,6 +770,14 @@ impl Nimbra {
                     );
                 }
                 self.other_stores.insert(self.account_id.clone(), store);
+                // Its labels as listed while it was shown, for every account's mailboxes:
+                // what its store is being given (`persist`), without reading it back. None
+                // when its store never opened while it was shown: what was known stays.
+                if !self.labels.is_empty() {
+                    self.account_labels
+                        .insert(self.account_id.clone(), std::mem::take(&mut self.labels));
+                    self.labels_whole.insert(self.account_id.clone());
+                }
                 // Its list as kept here, which is its store's (changes are handed over).
                 let snoozed = std::mem::take(&mut self.snoozed);
                 self.snoozed_away

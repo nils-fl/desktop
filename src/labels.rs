@@ -347,6 +347,7 @@ impl Nimbra {
                 store.save_soon("meta", saved);
             }
             self.account_labels.insert(account.to_string(), listed);
+            self.labels_whole.insert(account.to_string());
             return;
         }
         let open = match self.mailbox {

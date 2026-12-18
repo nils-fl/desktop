@@ -1229,6 +1229,110 @@ fn an_account_that_opens_late_fills_in_all_inboxes() {
     assert_eq!(listed, ["h1", "w1"]);
 }
 
+/// The names of every account's labels, as All inboxes has them (`every_labels`).
+fn every_label_names(nimbra: &Entity<Nimbra>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+    nimbra.read_with(cx, |nimbra, _| {
+        let mut names: Vec<String> = nimbra.every_labels.iter().map(|l| l.name.clone()).collect();
+        names.sort();
+        names
+    })
+}
+
+#[test]
+fn another_accounts_labels_kept_in_its_store_are_in_all_inboxes_from_launch() {
+    let (work, home) = (
+        server_with("me@work.example", "w1"),
+        server_with("me@home.example", "h1"),
+    );
+    let travel = mail::Client::create_label(&*home, "Travel").expect("a label");
+    let mut app = gpui::TestAppContext::single();
+    let (_one, _, nimbra, cx) = launched_after(&mut app, &[work, home], |ids| {
+        left_on_all_inboxes(&ids[0]);
+        // What its store kept when it was last shown.
+        let store = crate::store::Store::open(&ids[1]).expect("its store");
+        let meta = nimbra_core::listing::Meta {
+            account: "me@home.example".to_string(),
+            labels: vec![travel],
+            ..Default::default()
+        };
+        store.save("meta", &meta).expect("its meta");
+    });
+    assert_eq!(nimbra.read_with(cx, |n, _| n.mailbox), View::ALL_INBOXES);
+    assert!(every_label_names(&nimbra, cx).contains(&"Travel".to_string()));
+}
+
+#[test]
+fn an_account_left_for_another_brings_its_labels_to_all_inboxes() {
+    let (work, home) = (
+        server_with("me@work.example", "w1"),
+        server_with("me@home.example", "h1"),
+    );
+    mail::Client::create_label(&*work, "Projects").expect("a label");
+    mail::Client::create_label(&*home, "Travel").expect("a label");
+    let mut app = gpui::TestAppContext::single();
+    let (_one, ids, nimbra, cx) = launched_with(&mut app, &[work, home]);
+    for id in [&ids[1], &ids[0]] {
+        nimbra.update(cx, |nimbra, cx| {
+            nimbra.go_to_row(SidebarRow::Account(id.to_string()), cx)
+        });
+        cx.run_until_parked();
+    }
+    nimbra.update(cx, |nimbra, cx| {
+        nimbra.select_mailbox(View::ALL_INBOXES, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(every_label_names(&nimbra, cx), ["Projects", "Travel"]);
+}
+
+#[test]
+fn an_account_left_before_its_labels_were_read_keeps_those_known_in_all_inboxes() {
+    let (work, home) = (
+        server_with("me@work.example", "w1"),
+        server_with("me@home.example", "h1"),
+    );
+    mail::Client::create_label(&*home, "Travel").expect("a label");
+    let mut app = gpui::TestAppContext::single();
+    let (_one, ids, nimbra, cx) = launched_with(&mut app, &[work, home]);
+    let go = |id: &str, nimbra: &Entity<Nimbra>, cx: &mut gpui::VisualTestContext| {
+        nimbra.update(cx, |nimbra, cx| {
+            nimbra.go_to_row(SidebarRow::Account(id.to_string()), cx)
+        });
+        cx.run_until_parked();
+    };
+    // Shown once: its labels listed, and handed over as it is left.
+    go(&ids[1], &nimbra, cx);
+    go(&ids[0], &nimbra, cx);
+    // Shown again, and left with none listed (offline, its store not read for them).
+    go(&ids[1], &nimbra, cx);
+    nimbra.update(cx, |nimbra, _| nimbra.labels.clear());
+    go(&ids[0], &nimbra, cx);
+    nimbra.update(cx, |nimbra, cx| {
+        nimbra.select_mailbox(View::ALL_INBOXES, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(every_label_names(&nimbra, cx), ["Travel"]);
+}
+
+#[test]
+fn a_label_made_in_another_account_stays_in_all_inboxes_when_it_lists_again() {
+    let (work, home) = (
+        server_with("me@work.example", "w1"),
+        server_with("me@home.example", "h1"),
+    );
+    let mut app = gpui::TestAppContext::single();
+    let (_one, ids, nimbra, cx) = launched_with(&mut app, &[work, home.clone()]);
+    nimbra.update(cx, |nimbra, cx| {
+        nimbra.select_mailbox(View::ALL_INBOXES, cx)
+    });
+    cx.run_until_parked();
+    // Made for one of its threads, from All inboxes: its store has not listed it.
+    let made = mail::Client::create_label(&*home, "Receipts").expect("a label");
+    nimbra.update(cx, |nimbra, _| nimbra.learn_label(&ids[1], made));
+    nimbra.update(cx, |nimbra, cx| nimbra.refresh(cx));
+    cx.run_until_parked();
+    assert_eq!(every_label_names(&nimbra, cx), ["Receipts"]);
+}
+
 /// The accounts saved on disk, by id.
 fn saved_accounts() -> Vec<String> {
     crate::settings::flush();

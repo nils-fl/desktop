@@ -1987,7 +1987,7 @@ impl Nimbra {
                                 },
                             };
                             // Its labels as its store last kept them, when not listed this
-                            // session (`refresh_every_labels`).
+                            // session (`read_labels`).
                             let labels = labels.filter(|l| !l.is_empty()).unwrap_or_else(|| {
                                 store
                                     .as_ref()
@@ -2267,8 +2267,8 @@ impl Nimbra {
         .detach();
     }
 
-    /// An account's labels: the one shown's, and another's as its store last kept them
-    /// (`account_labels`, read when every account's mailboxes are).
+    /// An account's labels: the one shown's, and another's as its store last kept them or as
+    /// listed while it was shown (`account_labels`).
     pub(super) fn labels_of(&self, account: &str) -> &[mail::Label] {
         if account == self.account_id {
             return &self.labels;
@@ -2287,23 +2287,34 @@ impl Nimbra {
     }
 
     /// Every account's labels by name (`every_labels`): the one shown's, and the others' as
-    /// their stores last kept them. An open label of every account's stays open by name
-    /// when the list moves under it. Disk, small.
+    /// their stores last kept them, read as each store opened (`read_labels`) or handed over
+    /// when the account stopped being shown. An open label of every account's stays open by
+    /// name when the list moves under it. Nothing is read from disk here: a store's read
+    /// waits for its queued writes, and this runs on the window's thread.
     pub(super) fn refresh_every_labels(&mut self) {
-        self.account_labels = self
-            .settings
-            .on_accounts()
-            .filter(|account| account.id != self.account_id)
-            .map(|account| {
-                let labels = self
-                    .other_stores
-                    .get(&account.id)
-                    .and_then(|store| store.load::<Saved>("meta"))
-                    .map(|saved| saved.labels)
-                    .unwrap_or_default();
-                (account.id.clone(), labels)
-            })
-            .collect();
+        let accounts = &self.settings.accounts;
+        self.account_labels
+            .retain(|id, _| accounts.iter().any(|account| account.id == *id));
+        self.labels_whole
+            .retain(|id| accounts.iter().any(|account| account.id == *id));
+        self.merge_every_labels();
+    }
+
+    /// Another account's labels as its store kept them, read as it opened. A whole list
+    /// known here already is newer (`labels_whole`), and theirs are left; labels only made
+    /// this session (`learn_label`) are added to theirs.
+    pub(super) fn read_labels(&mut self, account: &str, read: Vec<mail::Label>) {
+        if !self.labels_whole.insert(account.to_string()) {
+            return;
+        }
+        let labels = self.account_labels.entry(account.to_string()).or_default();
+        if labels.is_empty() {
+            *labels = read;
+        } else {
+            let known: HashSet<String> = labels.iter().map(|l| l.id.clone()).collect();
+            labels.extend(read.into_iter().filter(|l| !known.contains(&l.id)));
+            nimbra_core::listing::sort_labels(labels);
+        }
         self.merge_every_labels();
     }
 
