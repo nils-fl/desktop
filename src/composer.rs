@@ -2871,8 +2871,17 @@ impl Nimbra {
     ) {
         let result = match result {
             Err(error) if self.shown_signed_out(&error) => {
-                self.compose = None;
-                self.composer_gone(cx);
+                // The message being written goes with the account signed out, as its closed
+                // ones do (`fail`): not another account's, which the failed save need not be.
+                let shown = self.account_id.clone();
+                if self
+                    .compose
+                    .as_ref()
+                    .is_some_and(|c| c.account.as_deref().unwrap_or(&shown) == shown)
+                {
+                    self.compose = None;
+                    self.composer_gone(cx);
+                }
                 self.fail(error, cx);
                 return;
             }
@@ -6919,6 +6928,63 @@ mod window_tests {
             .values()
             .map(|d| (d.to.clone(), d.subject.clone(), d.body.clone()))
             .collect()
+    }
+
+    /// The answer to saving a draft of the account shown: its sign-in has expired.
+    fn shown_sign_in_expired(
+        nimbra: &Entity<Nimbra>,
+        fake: &Arc<Fake>,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        nimbra.update(cx, |nimbra, cx| {
+            let shown = nimbra.account_id.clone();
+            let expired = mail::SignedOut {
+                account: shown.clone(),
+            };
+            // A save started before (a draft closed since): not the open composer's.
+            nimbra.composer_saved(
+                u64::MAX,
+                1,
+                false,
+                Err(expired.into()),
+                (shown, fake.clone()),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn another_accounts_message_stays_open_when_the_shown_sign_in_expires() {
+        let shown = Fake::new("me@example.com");
+        let work = Fake::new("work@example.com");
+        let mut app = gpui::TestAppContext::single();
+        let (_one, nimbra, cx) = signed_in(&mut app, shown.clone());
+        let work_id = mail::new_account_id().expect("an account id");
+        nimbra.update(cx, |nimbra, _| {
+            nimbra.others.insert(work_id.clone(), work.clone());
+        });
+        write_new(cx, "mira@example.com", "Lunch", "See you at noon");
+        nimbra.update(cx, |nimbra, _| {
+            if let Some(composer) = &mut nimbra.compose {
+                composer.account = Some(work_id.clone());
+            }
+        });
+        shown_sign_in_expired(&nimbra, &shown, cx);
+        assert!(
+            open(&nimbra, cx),
+            "the other account's message is still being written"
+        );
+    }
+
+    #[test]
+    fn the_shown_accounts_message_closes_when_its_sign_in_expires() {
+        let shown = Fake::new("me@example.com");
+        let mut app = gpui::TestAppContext::single();
+        let (_one, nimbra, cx) = signed_in(&mut app, shown.clone());
+        write_new(cx, "mira@example.com", "Lunch", "See you at noon");
+        shown_sign_in_expired(&nimbra, &shown, cx);
+        assert!(!open(&nimbra, cx));
     }
 
     fn lunch() -> Vec<(String, String, String)> {
