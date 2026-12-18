@@ -14,6 +14,7 @@
 - **A reply you just sent shows as it went.** Sending a reply right after a change, such as taking its signature off, could show the draft saved before that change in the conversation, as if it were the message, until you opened it again. The email itself went out as you wrote it. The conversation now leaves your draft out while the reply waits to go and shows the sent message as soon as it's sent.
 - **Search no longer quits Nimbra on some previews.** A search could crash when the preview of a match was cut right after a no-break space or another wide space. It now starts the preview at the next word. Thanks, [nils-fl](https://github.com/nils-fl).
 - **Shortcuts work again after you leave Settings while it waits for a key.** Switching away from Settings while Shortcuts was waiting for a new key left Nimbra's own keyboard shortcuts off until Settings was closed. Leaving Settings now ends the wait. Thanks, [nils-fl](https://github.com/nils-fl).
+- **On Linux, a stuck launch no longer blocks the next ones.** A launch that stalled while handing over to the Nimbra already running kept every later one, such as a mailto: link, from reaching it. Each now gets two seconds. Thanks, [nils-fl](https://github.com/nils-fl).
 
 ## [0.1.72] - 2026-12-18
 
