@@ -17,6 +17,7 @@
 - **On Linux, a stuck launch no longer blocks the next ones.** A launch that stalled while handing over to the Nimbra already running kept every later one, such as a mailto: link, from reaching it. Each now gets two seconds. Thanks, [nils-fl](https://github.com/nils-fl).
 - **Pictures at http:// addresses show in emails.** Images whose address starts with http:// stayed blank, even after Load images. Nimbra now asks for them over https, so they show wherever the sender's server offers it, and nothing is ever loaded unencrypted. Thanks, [kwinchester531](https://github.com/kwinchester531).
 - **Light divider lines stay visible in dark emails.** In the dark theme, thin grey lines and borders in emails were darkened until they vanished into the background. They now stay visible, as text does. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- **A message from another account stays open when a sign-in expires.** When the shown account's sign-in expired while a draft was being saved, an open message from a different account closed with it. Only that account's own message closes now. Thanks, [nils-fl](https://github.com/nils-fl).
 
 ## [0.1.72] - 2026-12-18
 
