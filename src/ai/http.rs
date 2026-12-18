@@ -18,13 +18,12 @@ const CONNECT: Duration = Duration::from_secs(10);
 /// take a while before its first token.
 const QUIET: Duration = Duration::from_secs(120);
 
-/// Whether an endpoint is on this machine.
+/// Whether an endpoint is on this machine: `localhost` or a loopback address. Not other
+/// `*.localhost` names: those go to the system's resolver, and some pass them on to the
+/// network's, so on a hostile network one could reach another host in the clear.
 pub fn is_local(url: &Url) -> bool {
     match url.host() {
-        Some(Host::Domain(d)) => {
-            let d = d.trim_end_matches('.').to_ascii_lowercase();
-            d == "localhost" || d.ends_with(".localhost")
-        }
+        Some(Host::Domain(d)) => d.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
         Some(Host::Ipv4(ip)) => IpAddr::V4(ip).is_loopback(),
         Some(Host::Ipv6(ip)) => IpAddr::V6(ip).is_loopback(),
         None => false,
@@ -119,7 +118,13 @@ mod tests {
         assert!(endpoint("http://localhost:11434/v1").is_ok());
         assert!(endpoint("http://127.0.0.1:1234/v1").is_ok());
         assert!(endpoint("http://[::1]:8080").is_ok());
-        assert!(endpoint("http://ollama.localhost:11434").is_ok());
+        assert!(endpoint("http://LOCALHOST.:11434").is_ok());
+        assert!(endpoint("http://127.0.0.2:11434").is_ok());
+        // Resolved by the network's DNS on some systems.
+        assert_eq!(
+            endpoint("http://ollama.localhost:11434"),
+            Err(AiError::BadEndpoint)
+        );
         assert_eq!(
             endpoint("http://192.168.1.20:11434/v1"),
             Err(AiError::BadEndpoint)
