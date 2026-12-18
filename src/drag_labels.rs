@@ -7,9 +7,27 @@ use super::*;
 use gpui::{Bounds, Pixels, px};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// How much of a row, at its top and at its bottom, puts what is dropped there beside it.
-const EDGE: f32 = 0.25;
+const EDGE: f32 = 1. / 3.;
+
+/// How long a label is held over the middle of another before it would go inside: a quick
+/// drag and drop only reorders, so a near miss never renames anything on the server.
+const HOLD: Duration = Duration::from_millis(400);
+
+/// Longer than a frame apart: the pointer has left the row since, and its hold starts over.
+const HOLD_GAP: Duration = Duration::from_millis(150);
+
+/// The row a label is being held over the middle of: since when, and when last seen there.
+pub(super) type Holding = Rc<Cell<Option<(View, Instant, Instant)>>>;
+
+/// Whether the label has been held over `onto`'s middle long enough to go inside it.
+fn held(holding: &Holding, onto: View, now: Instant) -> bool {
+    holding
+        .get()
+        .is_some_and(|(row, since, _)| row == onto && now.duration_since(since) >= HOLD)
+}
 
 /// Where a label dropped on another's row goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +49,14 @@ pub(super) struct Onto {
 }
 
 impl Onto {
+    /// The same row, not taking the label inside: above or below it only.
+    fn not_inside(self) -> Self {
+        Self {
+            inside: false,
+            ..self
+        }
+    }
+
     /// Where a label let go at `y` on the row at `row` goes, if anywhere.
     fn place(self, y: Pixels, row: Bounds<Pixels>) -> Option<Place> {
         let height = f32::from(row.size.height);
@@ -63,8 +89,15 @@ pub(super) struct Nested {
 
 /// The whole name `old` gets inside `parent` (at the top with none), keeping its own name.
 /// None where it cannot go: it is there already, in itself, where another has that name,
-/// or where Proton Mail Bridge (`proton`) does not take it.
-fn name_inside(names: &[&str], old: &str, parent: Option<&str>, proton: bool) -> Option<String> {
+/// or where Proton Mail Bridge (`proton`) does not take it. Where the labels are kept inside
+/// the inbox (`holder`, "INBOX"), the top is inside it.
+fn name_inside(
+    names: &[&str],
+    old: &str,
+    parent: Option<&str>,
+    proton: bool,
+    holder: Option<&str>,
+) -> Option<String> {
     let own = old.rsplit('/').next().filter(|own| !own.is_empty())?;
     if let Some(parent) = parent {
         let itself = labels::renamed_path(parent, old, "").is_some();
@@ -76,7 +109,10 @@ fn name_inside(names: &[&str], old: &str, parent: Option<&str>, proton: bool) ->
         Some(parent) => format!("{parent}/{own}"),
         // The top, on Proton Mail Bridge, is its Folders or its Labels.
         None if proton => format!("{}/{own}", labels::in_proton(old)?.0.holder()),
-        None => own.to_string(),
+        None => match holder {
+            Some(holder) => format!("{holder}/{own}"),
+            None => own.to_string(),
+        },
     };
     let taken = names.iter().any(|name| name.eq_ignore_ascii_case(&new));
     (!taken).then_some(new)
@@ -84,7 +120,7 @@ fn name_inside(names: &[&str], old: &str, parent: Option<&str>, proton: bool) ->
 
 impl Nimbra {
     /// The whole name of the label `view`: the shown account's, or every account's by it.
-    fn label_name_of(&self, view: View) -> Option<&str> {
+    pub(super) fn label_name_of(&self, view: View) -> Option<&str> {
         let View::Label(index) = view.base() else {
             return None;
         };
@@ -93,6 +129,12 @@ impl Nimbra {
         } else {
             self.labels.get(index).map(|l| l.name.as_str())
         }
+    }
+
+    /// The labels kept inside the inbox ("INBOX/Work") have it as their top, as the label
+    /// sheet has (`labels::with_holders`).
+    fn inbox_holder(&self, view: View) -> Option<&str> {
+        keyboard::inbox_holder(self.names_beside(view))
     }
 
     /// The names of the labels beside `view`'s: every account's, or the shown one's own.
@@ -113,7 +155,8 @@ impl Nimbra {
             None => None,
         };
         let proton = !dragged.is_every() && keyboard::on_bridge(&self.labels);
-        name_inside(&self.names_beside(dragged), old, parent, proton)
+        let holder = self.inbox_holder(dragged);
+        name_inside(&self.names_beside(dragged), old, parent, proton, holder)
     }
 
     /// Where the label `dragged` can go on the row of `onto`, whose labels show when `open`.
@@ -124,7 +167,8 @@ impl Nimbra {
         if dragged == onto {
             return Onto::default();
         }
-        let names = self.names_beside(dragged);
+        let proton = !dragged.is_every() && keyboard::on_bridge(&self.labels);
+        let names = labels::with_holders(self.names_beside(dragged), proton);
         Onto {
             beside: labels::parent_of(from, &names).0 == labels::parent_of(to, &names).0,
             inside: self.nested_name(dragged, Some(onto)).is_some(),
@@ -147,18 +191,36 @@ impl Nimbra {
             .filter(|_| cx.has_active_drag())
             .map(|dragged| self.label_onto(dragged, onto, open));
         let (line, lit) = (t.violet, t.violet.opacity(0.14));
+        let holding = self.nest_holding.clone();
         gpui::canvas(
             move |bounds, _, _| at.set(bounds),
             move |bounds, _, window, _| {
                 let pointer = window.mouse_position();
                 // Not over a row scrolled out of sight.
                 let seen = bounds.intersect(&window.content_mask().bounds);
-                let Some(place) = can
+                let Some(mut place) = can
                     .filter(|_| seen.contains(&pointer))
                     .and_then(|can| can.place(pointer.y, bounds))
                 else {
                     return;
                 };
+                // Inside only once held there (`HOLD`); until then, above or below. Drawn
+                // again each frame meanwhile, so it lights when the time is up.
+                if place == Place::Inside {
+                    let now = Instant::now();
+                    let since = match holding.get() {
+                        Some((row, since, seen)) if row == onto && now - seen < HOLD_GAP => since,
+                        _ => now,
+                    };
+                    holding.set(Some((onto, since, now)));
+                    window.request_animation_frame();
+                    if !held(&holding, onto, now) {
+                        match can.and_then(|can| can.not_inside().place(pointer.y, bounds)) {
+                            Some(beside) => place = beside,
+                            None => return,
+                        }
+                    }
+                }
                 let zoom = crate::ui::zoom();
                 let thick = px(2. * zoom);
                 let edge = |y: Pixels| {
@@ -182,23 +244,35 @@ impl Nimbra {
     }
 
     /// The label `dragged` let go at `y` on the row of `onto`, at `row`: whether it goes
-    /// anywhere from there.
+    /// anywhere from there. Inside only if it was held there long enough (`HOLD`).
     pub(super) fn drop_label(
         &mut self,
-        dragged: View,
+        dragged: &sidebar::DraggedView,
         onto: View,
         open: bool,
         (y, row): (Pixels, Bounds<Pixels>),
         cx: &mut Context<Self>,
     ) -> bool {
-        match self.label_onto(dragged, onto, open).place(y, row) {
+        let held = held(&self.nest_holding, onto, Instant::now());
+        self.nest_holding.set(None);
+        if !self.still_dragged(dragged) {
+            return false;
+        }
+        let can = self.label_onto(dragged.view, onto, open);
+        let can = if held { can } else { can.not_inside() };
+        match can.place(y, row) {
             Some(Place::Inside) => self.nest_label(dragged, Some(onto), cx),
             Some(place) => {
-                self.place_label(dragged, onto, place == Place::Below, cx);
+                self.place_label(dragged.view, onto, place == Place::Below, cx);
                 true
             }
             None => false,
         }
+    }
+
+    /// Whether the label at `dragged`'s place is still the one that was picked up.
+    fn still_dragged(&self, dragged: &sidebar::DraggedView) -> bool {
+        dragged.name.is_some() && self.label_name_of(dragged.view) == dragged.name.as_deref()
     }
 
     /// Puts the label `dragged` inside `parent`, or back at the top, on the server: it and
@@ -206,10 +280,14 @@ impl Nimbra {
     /// takes it back. False where it cannot go.
     pub(super) fn nest_label(
         &mut self,
-        dragged: View,
+        dragged: &sidebar::DraggedView,
         parent: Option<View>,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.still_dragged(dragged) {
+            return false;
+        }
+        let dragged = dragged.view;
         let (Some(name), Some(old)) = (
             self.nested_name(dragged, parent),
             self.label_name_of(dragged).map(str::to_string),
@@ -265,7 +343,7 @@ mod tests {
     ];
 
     fn inside(old: &str, parent: Option<&str>) -> Option<String> {
-        name_inside(&NAMES, old, parent, false)
+        name_inside(&NAMES, old, parent, false, None)
     }
 
     #[test]
@@ -302,7 +380,7 @@ mod tests {
     #[test]
     fn on_proton_a_folder_stays_a_folder() {
         let names = ["Folders/A", "Folders/A/B", "Folders/C", "Labels/Todo"];
-        let inside = |old, parent| name_inside(&names, old, parent, true);
+        let inside = |old, parent| name_inside(&names, old, parent, true, None);
         assert_eq!(
             inside("Folders/C", Some("Folders/A")).as_deref(),
             Some("Folders/A/C")
@@ -311,6 +389,41 @@ mod tests {
         assert_eq!(inside("Folders/C", Some("Labels/Todo")), None);
         assert_eq!(inside("Labels/Todo", Some("Folders/A")), None);
         assert_eq!(inside("Labels/Todo", None), None);
+    }
+
+    #[test]
+    fn where_folders_are_kept_in_the_inbox_the_top_is_inside_it() {
+        let names = ["INBOX/Work", "INBOX/Work/Old", "INBOX/Home"];
+        let inside = |old, parent| name_inside(&names, old, parent, false, Some("INBOX"));
+        // Back to the top stays in the inbox, never out of it.
+        assert_eq!(inside("INBOX/Work/Old", None).as_deref(), Some("INBOX/Old"));
+        assert_eq!(inside("INBOX/Home", None), None, "it is at the top already");
+        assert_eq!(
+            inside("INBOX/Home", Some("INBOX/Work")).as_deref(),
+            Some("INBOX/Work/Home")
+        );
+    }
+
+    #[test]
+    fn a_label_goes_inside_only_once_held_there() {
+        let holding: Holding = Default::default();
+        let (onto, other) = (View::Label(1), View::Label(2));
+        let now = Instant::now();
+        assert!(!held(&holding, onto, now), "nothing held yet");
+        holding.set(Some((onto, now, now)));
+        assert!(!held(&holding, onto, now + HOLD / 2), "not long enough");
+        assert!(held(&holding, onto, now + HOLD), "held long enough");
+        assert!(!held(&holding, other, now + HOLD), "held over another row");
+        // Not held: a row that would take it inside is above or below only.
+        let can = Onto {
+            beside: true,
+            inside: true,
+            open: false,
+        };
+        let row = Bounds::new(gpui::point(px(0.), px(100.)), gpui::size(px(200.), px(30.)));
+        assert_eq!(can.place(px(115.), row), Some(Place::Inside));
+        assert_eq!(can.not_inside().place(px(112.), row), Some(Place::Above));
+        assert_eq!(can.not_inside().place(px(118.), row), Some(Place::Below));
     }
 
     #[test]

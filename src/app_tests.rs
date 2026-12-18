@@ -1886,6 +1886,27 @@ fn drag(
     cx.run_until_parked();
 }
 
+/// `drag`, held over `to` before it is let go, as long as going inside a row takes.
+fn drag_held(
+    cx: &mut gpui::VisualTestContext,
+    from: gpui::Point<gpui::Pixels>,
+    to: gpui::Point<gpui::Pixels>,
+) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let (left, none) = (MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_down(from, left, none);
+    cx.simulate_mouse_move(from + point(px(0.), px(6.)), left, none);
+    cx.simulate_mouse_move(to, left, none);
+    // Drawn every few frames' time while it is held, as the window would.
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        cx.simulate_mouse_move(to, left, none);
+        cx.run_until_parked();
+    }
+    cx.simulate_mouse_up(to, left, none);
+    cx.run_until_parked();
+}
+
 /// The folders' names on the server, by name.
 fn folder_names(fake: &Fake) -> Vec<String> {
     let labels = mail::Client::labels(fake).expect("the folders");
@@ -1899,11 +1920,22 @@ fn a_folder_dropped_on_another_goes_inside_and_undo_takes_it_out() {
     let mut app = gpui::TestAppContext::single();
     let fake = Fake::new("me@example.com");
     let (_one, nimbra, at, cx) = with_folders(&mut app, &fake, &["Bank", "Clients", "Tech"]);
-    drag(cx, at[0], at[2]);
+    drag_held(cx, at[0], at[2]);
     assert_eq!(folder_names(&fake), ["Clients", "Tech", "Tech/Bank"]);
     assert!(nimbra.read_with(cx, |nimbra, _| nimbra.can_undo()));
     nimbra.update(cx, |nimbra, cx| nimbra.undo(cx));
     cx.run_until_parked();
+    assert_eq!(folder_names(&fake), ["Bank", "Clients", "Tech"]);
+    assert!(!nimbra.read_with(cx, |nimbra, _| nimbra.can_undo()));
+}
+
+#[test]
+fn a_folder_let_go_at_once_on_another_is_only_put_beside_it() {
+    let mut app = gpui::TestAppContext::single();
+    let fake = Fake::new("me@example.com");
+    let (_one, nimbra, at, cx) = with_folders(&mut app, &fake, &["Bank", "Clients", "Tech"]);
+    // On the middle of Tech, but not held there: a near miss renames nothing on the server.
+    drag(cx, at[0], at[2]);
     assert_eq!(folder_names(&fake), ["Bank", "Clients", "Tech"]);
     assert!(!nimbra.read_with(cx, |nimbra, _| nimbra.can_undo()));
 }
@@ -1956,15 +1988,15 @@ fn a_folder_the_server_does_not_move_stays_where_it_was() {
     let fake = Fake::new("me@example.com");
     let (_one, nimbra, at, cx) = with_folders(&mut app, &fake, &["Bank", "Tech", "Tech/Bank"]);
     // Tech has a Bank already.
-    drag(cx, at[0], at[1]);
+    drag_held(cx, at[0], at[1]);
     assert_eq!(folder_names(&fake), ["Bank", "Tech", "Tech/Bank"]);
     // Nor does a folder go inside one of its own.
-    drag(cx, at[1], at[2]);
+    drag_held(cx, at[1], at[2]);
     assert_eq!(folder_names(&fake), ["Bank", "Tech", "Tech/Bank"]);
     // Offline, nothing changes here either.
     fake.offline
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    drag(cx, at[2], at[0]);
+    drag_held(cx, at[2], at[0]);
     fake.offline
         .store(false, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(folder_names(&fake), ["Bank", "Tech", "Tech/Bank"]);

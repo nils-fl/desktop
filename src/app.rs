@@ -1306,6 +1306,8 @@ pub struct Nimbra {
     undo_nested: Option<drag_labels::Nested>,
     /// The label being dragged in the sidebar, for its rows to show where it would go.
     dragged_label: Option<View>,
+    /// The row that label is held over the middle of, and since when (`drag_labels`).
+    nest_holding: drag_labels::Holding,
     /// Where each mailbox's next page starts, when Gmail has more.
     next_pages: HashMap<View, String>,
     /// Mailboxes whose next page could not be loaded: not asked again until a refresh.
@@ -2034,6 +2036,7 @@ impl Nimbra {
             undo_in_place: None,
             undo_nested: None,
             dragged_label: None,
+            nest_holding: Default::default(),
             next_pages: HashMap::new(),
             more_failed: HashSet::new(),
             body_failed: HashSet::new(),

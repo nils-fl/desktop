@@ -208,7 +208,7 @@ impl Nimbra {
             })
             .drag_over::<DraggedView>(move |style, _, _, _| style.bg(hover))
             .on_drop(cx.listener(|this, dragged: &DraggedView, _, cx| {
-                if this.nest_label(dragged.view, None, cx) {
+                if this.nest_label(dragged, None, cx) {
                     crate::glide::landed();
                 }
             }))
@@ -1146,6 +1146,7 @@ impl Nimbra {
                     _ => "labels",
                 },
                 view,
+                name: self.label_name_of(view).map(str::to_string),
                 look,
                 dark: t.dark,
             },
@@ -1559,6 +1560,7 @@ impl Nimbra {
                 DraggedView {
                     section,
                     view,
+                    name: None,
                     look,
                     dark: t.dark,
                 },
@@ -2567,6 +2569,9 @@ type LabelLine = (LabelRow, Option<(bool, usize)>, usize, Option<String>);
 pub(super) struct DraggedView {
     pub(super) section: &'static str,
     pub(super) view: View,
+    /// A label's whole name as the drag began: a refresh in between can put another label
+    /// at its place in the list, and a drop renames by place (`drag_labels`).
+    pub(super) name: Option<String>,
     /// Its row, which its card is (`glide::lifted`).
     pub(super) look: crate::glide::Look,
     pub(super) dark: bool,
@@ -2653,7 +2658,7 @@ fn draggable(
             return;
         };
         let at = (window.mouse_position().y, place.get());
-        if this.drop_label(dragged.view, onto, *open, at, cx) {
+        if this.drop_label(dragged, onto, *open, at, cx) {
             crate::glide::landed();
         }
     }))

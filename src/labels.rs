@@ -309,7 +309,7 @@ impl Nimbra {
                     this.save_settings(cx);
                     this.persist(cx);
                     if dropped {
-                        this.offer_undo(t!("labels-moved", name = short(&name, 40)), cx);
+                        this.offer_undo(t!("labels-moved", name = moved_name(&name)), cx);
                         this.undo_nested = Some(drag_labels::Nested {
                             accounts: renamed,
                             now: name,
@@ -2460,6 +2460,25 @@ fn adding(label_id: &str) -> outbox::Action {
     }
 }
 
+/// A label's whole name as the Undo pill after a drop says it: without the inbox or Proton
+/// Mail Bridge's Folders or Labels it is kept in, as the sidebar shows it, and from its end
+/// when long, so its own name always shows.
+fn moved_name(name: &str) -> SharedString {
+    let name = keyboard::inside_inbox(name)
+        .or_else(|| {
+            in_proton(name)
+                .map(|(_, rest)| rest)
+                .filter(|rest| !rest.is_empty())
+        })
+        .unwrap_or(name);
+    let count = name.chars().count();
+    if count <= 40 {
+        return name.to_string().into();
+    }
+    let end: String = name.chars().skip(count - 39).collect();
+    format!("…{end}").into()
+}
+
 /// The Undo pill after a move out of Blocked, which unblocks the sender too.
 pub(super) fn moved_unblocked() -> SharedString {
     t!("labels-moved-unblocked")
@@ -2588,7 +2607,7 @@ fn listed(names: &[&str], head: &str) -> bool {
 /// Labels' names, with the inbox when labels are kept inside it ("INBOX/Work",
 /// `keyboard::inbox_holder`), and Proton Mail Bridge's Folders and Labels on Bridge
 /// (`proton`, `keyboard::on_bridge`): a label can be inside those, as inside a label.
-fn with_holders(mut names: Vec<&str>, proton: bool) -> Vec<&str> {
+pub(super) fn with_holders(mut names: Vec<&str>, proton: bool) -> Vec<&str> {
     if let Some(holder) = keyboard::inbox_holder(names.iter().copied()) {
         names.push(holder);
     }
@@ -2802,6 +2821,21 @@ fn listing_wants_labels(none_known: bool, kind: Option<AccountKind>, asked: bool
 #[cfg(test)]
 mod listing_labels_tests {
     use super::*;
+
+    #[test]
+    fn the_undo_pill_names_a_dropped_folder_as_the_sidebar_does() {
+        assert_eq!(moved_name("Tech/Bank").as_ref(), "Tech/Bank");
+        assert_eq!(moved_name("INBOX/Work/Old").as_ref(), "Work/Old");
+        assert_eq!(moved_name("Folders/Clients").as_ref(), "Clients");
+        // Long, it keeps its end: the folder's own name.
+        let long = format!("{}/Receipts", "Archive".repeat(8));
+        let shown = moved_name(&long);
+        assert!(
+            shown.starts_with('…') && shown.ends_with("/Receipts"),
+            "{shown}"
+        );
+        assert_eq!(shown.chars().count(), 40);
+    }
 
     #[test]
     fn a_listing_asks_for_labels_only_while_none_are_known() {
