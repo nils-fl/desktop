@@ -556,12 +556,16 @@ impl SettingsWindow {
                     .on_click(cx.listener(move |_, _, _, cx| {
                         let client = client.clone();
                         cx.spawn(async move |this, cx| {
-                            let _ = cx
+                            let result = cx
                                 .background_executor()
                                 .spawn(async move { access::change(|a| a.forget_client(&client)) })
                                 .await;
-                            this.update(cx, |this, cx| this.reload_assistants(None, cx))
-                                .ok();
+                            this.update(cx, |this, cx| {
+                                let said =
+                                    result.err().map(|e| SharedString::from(format!("{e:#}")));
+                                this.reload_assistants(said, cx);
+                            })
+                            .ok();
                         })
                         .detach();
                     })),

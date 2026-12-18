@@ -14,6 +14,19 @@ use super::TEST_ACCOUNTS;
 use super::access::{self, Access, Level};
 use super::tools::Tools;
 
+/// `levels`, with each of `names` allowed, as the user allowed them when they connected.
+fn allowing(mut levels: Access, names: &[&str]) -> Access {
+    for name in names {
+        levels.clients.push(access::Client {
+            name: name.to_string(),
+            allowed: true,
+            answered_ms: 1,
+            seen_ms: 0,
+        });
+    }
+    levels
+}
+
 async fn call(
     client: &rmcp::service::RunningService<rmcp::RoleClient, ()>,
     tool: &str,
@@ -60,7 +73,7 @@ async fn assistants_reach_only_what_each_account_allows() {
     ];
     let mut levels = Access::default();
     levels.levels.insert("".into(), Level::Read);
-    access::set_loaded(levels);
+    access::set_loaded(allowing(levels, &["Test"]));
 
     let (server_end, client_end) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
@@ -180,6 +193,52 @@ async fn assistants_reach_only_what_each_account_allows() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_assistant_forgotten_while_connected_gets_nothing_more() {
+    let _serial = super::tests_serial().await;
+    let mail = Fake::new("me@example.com");
+    mail.add(Fake::thread("t1", &["INBOX"], 1_000));
+    *TEST_ACCOUNTS.lock().unwrap() = vec![(
+        "".into(),
+        "me@example.com".into(),
+        mail.clone() as Arc<mail::Client>,
+    )];
+    let mut levels = Access::default();
+    levels.levels.insert("".into(), Level::Read);
+    access::set_loaded(allowing(levels, &["Test"]));
+    let (server_end, client_end) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        let server = Tools::new("Test").serve(server_end).await.expect("server");
+        let _ = server.waiting().await;
+    });
+    let client = ().serve(client_end).await.expect("client");
+    let accounts = call(&client, "list_accounts", json!({})).await;
+    assert_eq!(
+        structured(&accounts)["accounts"][0]["email"],
+        "me@example.com"
+    );
+
+    // Settings › Assistants MCP › Forget, while it stays connected.
+    let test = access::loaded()
+        .and_then(|a| a.clients.into_iter().find(|c| c.name == "Test"))
+        .expect("allowed");
+    access::change(|a| a.forget_client(&test)).unwrap();
+    let tools = client.list_all_tools().await.expect("tools/list");
+    let names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
+    assert!(names.is_empty(), "no tools offered: {names:?}");
+    let arguments = json!({"account": "me@example.com"})
+        .as_object()
+        .cloned()
+        .unwrap();
+    let read = client
+        .call_tool(CallToolRequestParams::new("list_threads").with_arguments(arguments))
+        .await;
+    assert!(
+        read.is_err() || read.as_ref().is_ok_and(|r| r.is_error == Some(true)),
+        "refused: {read:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drafts_and_triage_follow_the_level_and_their_writer() {
     // Its own accounts and levels: tests run one after another here (`serial`).
     let _serial = super::tests_serial().await;
@@ -192,7 +251,7 @@ async fn drafts_and_triage_follow_the_level_and_their_writer() {
     )];
     let mut levels = Access::default();
     levels.levels.insert("".into(), Level::Drafts);
-    access::set_loaded(levels);
+    access::set_loaded(allowing(levels, &["Writer", "Other"]));
 
     let connect = |name: &'static str| async move {
         let (server_end, client_end) = tokio::io::duplex(64 * 1024);

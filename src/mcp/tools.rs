@@ -49,12 +49,19 @@ impl Tools {
         }
     }
 
-    /// The tools offered now: those at or below the highest level any account allows.
+    /// The tools offered now: those at or below the highest level any account allows, and
+    /// none once the user no longer allows this assistant. Asked at every call: an
+    /// assistant forgotten in Settings while connected gets nothing more.
     fn offered(&self) -> ToolRouter<Self> {
-        let highest = access::loaded().map(|a| a.highest()).unwrap_or_default();
+        let access = access::loaded();
+        let allowed = access
+            .as_ref()
+            .and_then(|a| a.allowed(&self.client))
+            .unwrap_or(false);
+        let highest = access.map(|a| a.highest()).unwrap_or_default();
         let mut router = self.tool_router.clone();
         for tool in self.tool_router.list_all() {
-            if level_of(&tool.name) > highest {
+            if !allowed || level_of(&tool.name) > highest {
                 router.remove_route(&tool.name);
             }
         }
