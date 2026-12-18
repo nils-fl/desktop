@@ -6516,7 +6516,9 @@ mod tests {
 
     #[test]
     fn a_signature_picture_stays_through_edits_and_drafts() {
-        crate::folders::sandbox();
+        // The picture is kept in the tests' shared folders: an app opening meanwhile
+        // empties them, and drops pictures its settings do not use (`forget_unused`).
+        let _one = crate::app::app_tests::one_app();
         let logo = image::RgbaImage::from_pixel(120, 60, image::Rgba([120, 80, 230, 255]));
         let mut png = std::io::Cursor::new(Vec::new());
         image::DynamicImage::ImageRgba8(logo)

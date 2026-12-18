@@ -161,7 +161,7 @@ pub(super) fn launched_after<'a>(
 
 /// Waits for the app open before (`OneApp`), then empties the tests' folders, once what
 /// it handed over to be written is on disk.
-fn one_app() -> OneApp {
+pub(super) fn one_app() -> OneApp {
     static ONE: Mutex<()> = Mutex::new(());
     let one = ONE
         .lock()
