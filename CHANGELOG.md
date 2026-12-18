@@ -8,6 +8,7 @@
 
 ### Changed
 - **Unread mail stands out in the list.** An unread email's sender and subject are now bolder than a read one's, and its subject as bright as the sender, so new mail shows at a glance. On one-line rows, a faint dash separates the subject from the start of the email. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- **Plain http for writing help only on this computer.** An AI address over plain http:// is now accepted only for localhost and loopback addresses such as 127.0.0.1, no longer for names ending in .localhost. Use https, or localhost, for those. Thanks, [nils-fl](https://github.com/nils-fl).
 
 ### Fixed
 - **An account that can't be checked no longer empties All inboxes.** When one account couldn't be checked in time, for example on a busy computer, its mail left the list and All inboxes could show Inbox zero with mail still in it. Its emails now stay in the list as they were until it can be checked again.
