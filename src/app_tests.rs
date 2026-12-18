@@ -2473,3 +2473,37 @@ fn another_conversation_opens_at_its_top_not_where_the_last_was_scrolled() {
     assert!(nimbra.read_with(cx, |nimbra, _| nimbra.mails[1].loaded));
     assert_eq!(offset(&nimbra, cx), 0., "opens at its top");
 }
+
+#[gpui::test]
+fn a_trashed_thread_shows_in_trash_without_a_copy_of_its_html(app: &mut gpui::TestAppContext) {
+    let fake = Fake::new("me@example.com");
+    fake.add(Fake::thread("t1", &["INBOX"], 1_000));
+    fake.add(Fake::thread("t2", &["INBOX"], 2_000));
+    let (_one, nimbra, cx) = signed_in(app, fake);
+    nimbra.update(cx, |nimbra, _| {
+        for m in &mut nimbra.mails {
+            m.row.html = Some("<p>a long email</p>".into());
+            m.row.loaded = true;
+        }
+    });
+    pick(&nimbra, cx, &["t1", "t2"]);
+    nimbra.update(cx, |nimbra, cx| {
+        nimbra.remove_picked(mail::Change::Trash, cx);
+        // The rows on screen, kept for Undo, still have theirs.
+        assert!(nimbra.mails.iter().all(|m| m.html.is_some()));
+        // Trash, listed before the change, shows them, to be read again when opened.
+        let shown = nimbra.account_id.clone();
+        let mut trash = Vec::new();
+        nimbra.pending.apply(
+            View::Trash,
+            &shown,
+            &mut trash,
+            false,
+            |_| false,
+            |m| m.account.clone().unwrap_or_else(|| shown.clone()),
+        );
+        let ids: Vec<_> = trash.iter().filter_map(|m| m.id.as_deref()).collect();
+        assert_eq!(ids, ["t2", "t1"]);
+        assert!(trash.iter().all(|m| m.html.is_none() && !m.loaded));
+    });
+}

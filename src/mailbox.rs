@@ -3345,7 +3345,18 @@ impl Nimbra {
             return;
         }
         let account = self.account_of(&self.mails[index]).to_string();
-        let mail = self.mails[index].clone();
+        // Copied without its HTML, which can be large: `reflect` keeps none of it (but for
+        // a row made up for a new draft). Taken out for the copy and put back, rather than
+        // copied and dropped, as a batch of threads (`remove_picked`) comes through here
+        // one by one.
+        let mail = if super::composer::made_up(&id) {
+            self.mails[index].clone()
+        } else {
+            let html = self.mails[index].row.html.take();
+            let mail = self.mails[index].clone();
+            self.mails[index].row.html = html;
+            mail
+        };
         self.reflect(&account, &mail, change);
         self.sync_thread(client, account, id, change, removed, cx);
     }
@@ -3411,6 +3422,13 @@ impl Nimbra {
             MarkRead => now.unread = false,
             MarkUnread => now.unread = true,
             _ => {}
+        }
+        // Kept in `pending` for a while, and shown elsewhere from it: without its
+        // messages' text and HTML, which opening it there reads again (`load_body`), as
+        // the lists kept for a return do (`listed_light`). Not a row made up for a new
+        // draft, whose messages are only in memory.
+        if !super::composer::made_up(&thread) {
+            without_text(&mut now.row);
         }
         let shown = self.account_id.clone();
         for list in self.cache.values_mut() {
