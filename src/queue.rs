@@ -1548,7 +1548,8 @@ impl Nimbra {
                 outbox::Action::Relabel { add, remove } => {
                     // Out of the inbox into a label: back in the inbox, the label off.
                     if let Some(row) = self.row_of(&id, account) {
-                        let moved = shown && self.moved.contains_key(&id);
+                        let moved =
+                            shown && self.moved.contains_key(&(id.clone(), account.to_string()));
                         if remove.iter().any(|l| l == "INBOX") || moved {
                             self.done[row] = false;
                         }
@@ -1560,7 +1561,7 @@ impl Nimbra {
                         }
                     }
                     if shown {
-                        self.moved.remove(&id);
+                        self.moved.remove(&(id.clone(), account.to_string()));
                     }
                 }
                 outbox::Action::Delete | outbox::Action::Empty(_) => {}

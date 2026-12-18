@@ -1321,13 +1321,14 @@ pub struct Nimbra {
     body_failed: HashSet<ThreadKey>,
     loading_more: bool,
     /// Threads moved out of the inbox to a label, so Undo can take the label off again.
-    moved: HashMap<String, String>,
+    /// By thread and account: two accounts can know one message by the same thread id.
+    moved: HashMap<ThreadKey, String>,
     /// Threads moved out of a label to the inbox, with that label and the sender it
     /// unblocked (once known), so Undo puts the label back and blocks them again.
-    left_label: HashMap<String, (String, Option<String>)>,
+    left_label: HashMap<ThreadKey, (String, Option<String>)>,
     /// Those of them whose move is still on its way: undone meanwhile, they go back once
     /// it is done (`leave_label`).
-    leaving: HashSet<String>,
+    leaving: HashSet<ThreadKey>,
     /// A question waiting for a yes (delete forever, delete a label).
     confirm: Option<Ask>,
     /// The writing help's card for the open conversation (`ai_ui`).
@@ -1561,7 +1562,7 @@ pub struct Nimbra {
     /// was opened meanwhile.
     unread_return: Option<(ThreadKey, Option<ThreadKey>)>,
     /// What took each cleared thread out of the list, so undo can reverse it.
-    removed_by: HashMap<String, mail::Change>,
+    removed_by: HashMap<ThreadKey, mail::Change>,
     config: Option<gmail::Config>,
     /// Microsoft's sign-in (Outlook.com, Microsoft 365), when it is set up on this Mac.
     microsoft: Option<crate::microsoft::Config>,

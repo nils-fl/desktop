@@ -1164,6 +1164,49 @@ fn a_launch_left_on_all_inboxes_opens_there_at_once() {
 }
 
 #[test]
+fn undo_in_all_inboxes_puts_back_each_accounts_copy_of_the_same_thread() {
+    // One email to both addresses: an IMAP thread id is the root message's, the same in both.
+    let (work, home) = (
+        server_with("me@work.example", "t1"),
+        server_with("me@home.example", "t1"),
+    );
+    let mut app = gpui::TestAppContext::single();
+    let (_one, ids, nimbra, cx) = launched_after(&mut app, &[work.clone(), home.clone()], |ids| {
+        left_on_all_inboxes(&ids[0])
+    });
+    let row_of = |nimbra: &Entity<Nimbra>, cx: &mut gpui::VisualTestContext, account: &str| {
+        nimbra.read_with(cx, |nimbra, _| {
+            (0..nimbra.mails.len())
+                .find(|&i| {
+                    nimbra.mails[i].id.as_deref() == Some("t1")
+                        && nimbra.account_of(&nimbra.mails[i]) == account
+                })
+                .expect("its copy is listed")
+        })
+    };
+    // Work's copy to the Trash, then home's archived.
+    for (account, change) in [
+        (&ids[0], mail::Change::Trash),
+        (&ids[1], mail::Change::Archive),
+    ] {
+        let row = row_of(&nimbra, cx, account);
+        nimbra.update(cx, |nimbra, cx| {
+            nimbra.selected = row;
+            nimbra.remove_selected(change, cx);
+        });
+        cx.run_until_parked();
+    }
+    // Both undone: each copy goes back from where it went.
+    for _ in 0..2 {
+        nimbra.update(cx, |nimbra, cx| nimbra.undo(cx));
+        cx.run_until_parked();
+    }
+    wait(cx, Duration::from_secs(10));
+    assert_eq!(asked_of(&work, "t1"), ["Trash", "Untrash"]);
+    assert_eq!(asked_of(&home, "t1"), ["Archive", "Unarchive"]);
+}
+
+#[test]
 fn an_account_that_opens_late_fills_in_all_inboxes() {
     let (work, home) = (
         server_with("me@work.example", "w1"),

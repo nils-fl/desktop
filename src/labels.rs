@@ -1810,7 +1810,8 @@ impl Nimbra {
                 let after = self.labelled(label_id.clone(), cx);
                 if leaves {
                     for thread in threads {
-                        self.moved.insert(thread, label_id.clone());
+                        self.moved
+                            .insert((thread, account.clone()), label_id.clone());
                     }
                     // In the queue as the move it is, not as Done.
                     let name = self
@@ -1891,8 +1892,9 @@ impl Nimbra {
             db.relabel_soon(&id, vec!["INBOX".into()], vec![label.clone()]);
         }
         self.shifted.insert(self.mailbox);
-        self.left_label.insert(id.clone(), (label.clone(), None));
-        self.leaving.insert(id.clone());
+        self.left_label
+            .insert((id.clone(), account.clone()), (label.clone(), None));
+        self.leaving.insert((id.clone(), account.clone()));
         let store = self
             .store_of(&account)
             .filter(|_| self.blocked_label(index).as_ref() == Some(&label));
@@ -1908,7 +1910,7 @@ impl Nimbra {
             match self.going_out(&account, std::slice::from_ref(&id), moving, cx) {
                 Some(out) => going = Some(out),
                 None => {
-                    self.leaving.remove(&id);
+                    self.leaving.remove(&(id.clone(), account.clone()));
                     return;
                 }
             }
@@ -1930,18 +1932,18 @@ impl Nimbra {
                 .await;
             this.update(cx, |this, cx| {
                 this.tally.touch(&account);
-                this.leaving.remove(&id);
+                this.leaving.remove(&(id.clone(), account.clone()));
                 let kept =
                     going.is_some_and(|going| this.came_back(going, result.as_ref().err(), cx));
                 let error = match result {
                     Err(_) if kept => {
-                        if !this.left_label.contains_key(&id) {
+                        if !this.left_label.contains_key(&(id.clone(), account.clone())) {
                             this.send_back(&account, id, label, cx);
                         }
                         return;
                     }
                     Ok(unblocked) => {
-                        match this.left_label.get_mut(&id) {
+                        match this.left_label.get_mut(&(id.clone(), account.clone())) {
                             Some(left) => left.1 = unblocked,
                             // Undone while it was on its way: back now, blocked again.
                             None => {
@@ -1956,7 +1958,7 @@ impl Nimbra {
                     Err(error) => error,
                 };
                 // Refused: the kept mail and the list go back as they were.
-                this.left_label.remove(&id);
+                this.left_label.remove(&(id.clone(), account.clone()));
                 if let Some(db) = this.db_of(&account) {
                     db.relabel_soon(&id, vec![label.clone()], vec!["INBOX".into()]);
                 }
@@ -1997,7 +1999,7 @@ impl Nimbra {
         if let Some(db) = self.db_of(&account) {
             db.relabel_soon(&id, vec![label.clone()], vec!["INBOX".into()]);
         }
-        if !self.leaving.contains(&id) {
+        if !self.leaving.contains(&(id.clone(), account.clone())) {
             self.send_back(&account, id, label, cx);
         }
     }
@@ -2169,13 +2171,17 @@ impl Nimbra {
     fn block_moved(&mut self, label: String, name: &str, cx: &mut Context<Self>) {
         let leaves = inbox_like(self.mailbox);
         let index = self.selected;
-        let Some(thread) = self.mails.get(index).and_then(|m| m.id.clone()) else {
+        let Some(mail) = self.mails.get(index) else {
             return;
         };
+        let Some(thread) = mail.id.clone() else {
+            return;
+        };
+        let account = self.account_of(mail).to_string();
         let after = self.label_row(index, label.clone(), None, cx);
         if leaves {
             // Archived once it is in Blocked, as a move is (`move_selected`).
-            self.moved.insert(thread, label);
+            self.moved.insert((thread, account), label);
             self.gather_after(Some(after), cx, |this, cx| {
                 this.remove_selected(mail::Change::Archive, cx)
             });

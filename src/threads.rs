@@ -385,8 +385,8 @@ impl Nimbra {
                 this.recount(index, change);
                 this.done[index] = true;
                 this.history.push(index);
-                if let Some(id) = this.mails[index].id.clone() {
-                    this.removed_by.insert(id, change);
+                if let Some(key) = this.undo_key(index) {
+                    this.removed_by.insert(key, change);
                 }
                 this.sync(index, change, true, cx);
             }
@@ -1512,8 +1512,8 @@ impl Nimbra {
         self.history_groups.push(1);
         self.undo_in_place = None;
         self.undo_nested = None;
-        if let Some(id) = self.mails[index].id.clone() {
-            self.removed_by.insert(id, change);
+        if let Some(key) = self.undo_key(index) {
+            self.removed_by.insert(key, change);
         }
         if index == self.selected
             && let Some(pos) = visible.iter().position(|i| *i == index)
@@ -1611,24 +1611,32 @@ impl Nimbra {
         cx.notify();
     }
 
+    /// What Undo knows the thread in row `index` by: its id, and its own account (in All
+    /// inboxes, two accounts can have a thread of the same id).
+    fn undo_key(&self, index: usize) -> Option<ThreadKey> {
+        let mail = self.mails.get(index)?;
+        Some((mail.id.clone()?, self.account_of(mail).to_string()))
+    }
+
     /// Puts one removed thread back.
     fn undo_one(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.mails.len() {
             return;
         }
         self.done[index] = false;
-        let change = self.mails[index]
-            .id
+        let key = self.undo_key(index);
+        let change = key
             .as_ref()
-            .and_then(|id| self.removed_by.remove(id))
+            .and_then(|key| self.removed_by.remove(key))
             .unwrap_or(mail::Change::Archive);
         // Undoing a snooze cancels it.
         self.forget_snoozes(&[index]);
         // The label it was moved to comes off first: going back to its mailbox (`sync`
         // below) shows it there at once as it is now, so without its label.
-        if let Some(thread) = self.mails[index].id.clone()
-            && let Some(label) = self.moved.remove(&thread)
+        if let Some(key) = &key
+            && let Some(label) = self.moved.remove(key)
         {
+            let thread = key.0.clone();
             self.undo_block(index, &label, cx);
             self.mails[index].labels.retain(|id| *id != label);
             // The thread's own account: in All inboxes it may be another than the one shown.
@@ -1638,10 +1646,7 @@ impl Nimbra {
             }
         }
         // Moved out of a label to the inbox (`leave_label`): back in the label.
-        let left = self.mails[index]
-            .id
-            .clone()
-            .and_then(|thread| self.left_label.remove(&thread));
+        let left = key.as_ref().and_then(|key| self.left_label.remove(key));
         // Counted back once the label it was moved to is off again, as it was before.
         if let Some(inverse) = change.inverse() {
             self.recount(index, inverse);

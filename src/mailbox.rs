@@ -1568,7 +1568,8 @@ impl Nimbra {
             if let Some(position) = self.history.iter().position(|&row| row == index) {
                 self.forget_cleared(position, cx);
             }
-            self.removed_by.remove(&item.thread_id);
+            self.removed_by
+                .remove(&(item.thread_id.clone(), account.to_string()));
             self.done[index] = false;
             self.mails[index].unread = true;
             self.mails[index].labels = mail.labels.clone();
@@ -1589,7 +1590,7 @@ impl Nimbra {
                     self.forget_cleared(position, cx);
                 }
                 if let Some(id) = self.mails[index].id.clone() {
-                    self.removed_by.remove(&id);
+                    self.removed_by.remove(&(id, account.to_string()));
                 }
                 self.done[index] = false;
                 self.mails[index].unread = true;
@@ -3907,7 +3908,7 @@ impl Nimbra {
                 && let Some(label) = move_label
                 && let Some(row) = self.row_of(&id, &account)
             {
-                self.moved.remove(&id);
+                self.moved.remove(&(id.clone(), account.clone()));
                 self.remove_label(row, label, cx);
             }
         } else {
