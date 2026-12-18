@@ -2474,9 +2474,78 @@ fn another_conversation_opens_at_its_top_not_where_the_last_was_scrolled() {
     assert_eq!(offset(&nimbra, cx), 0., "opens at its top");
 }
 
-#[gpui::test]
-fn a_trashed_thread_shows_in_trash_without_a_copy_of_its_html(app: &mut gpui::TestAppContext) {
+/// Trash as `pending` shows it before Trash is listed again.
+fn trash_from_pending(nimbra: &mut Nimbra) -> Vec<Mail> {
+    let shown = nimbra.account_id.clone();
+    let mut trash = Vec::new();
+    nimbra.pending.apply(
+        View::Trash,
+        &shown,
+        &mut trash,
+        false,
+        |_| false,
+        |m| m.account.clone().unwrap_or_else(|| shown.clone()),
+    );
+    trash
+}
+
+/// Trashes `ids`, loaded with some HTML, from the inbox of an account whose store is open.
+fn trash_loaded<'a>(
+    app: &'a mut gpui::TestAppContext,
+    fake: Arc<Fake>,
+    ids: &[&str],
+) -> (OneApp, Entity<Nimbra>, &'a mut gpui::VisualTestContext) {
+    let (one, _ids, nimbra, cx) = launched_with(app, std::slice::from_ref(&fake));
+    nimbra.update(cx, |nimbra, _| {
+        for m in &mut nimbra.mails {
+            m.row.html = Some("<p>a long email</p>".into());
+            m.row.loaded = true;
+        }
+    });
+    pick(&nimbra, cx, ids);
+    nimbra.update(cx, |nimbra, cx| {
+        nimbra.remove_picked(mail::Change::Trash, cx)
+    });
+    (one, nimbra, cx)
+}
+
+#[test]
+fn a_trashed_thread_the_store_has_shows_in_trash_without_its_text() {
+    let now = chrono::Utc::now().timestamp_millis();
     let fake = Fake::new("me@example.com");
+    fake.add(Fake::thread("t1", &["INBOX"], now - 60_000));
+    fake.add(Fake::thread("t2", &["INBOX"], now - 120_000));
+    let mut app = gpui::TestAppContext::single();
+    let (_one, nimbra, cx) = trash_loaded(&mut app, fake, &["t1", "t2"]);
+    nimbra.update(cx, |nimbra, _| {
+        assert!(
+            nimbra.db_of(&nimbra.account_id).is_some(),
+            "the store is open"
+        );
+        // The rows on screen, kept for Undo, still have theirs.
+        assert!(nimbra.mails.iter().all(|m| m.html.is_some()));
+        let trash = trash_from_pending(nimbra);
+        let ids: Vec<_> = trash.iter().filter_map(|m| m.id.as_deref()).collect();
+        assert_eq!(ids, ["t1", "t2"]);
+        assert!(trash.iter().all(|m| m.html.is_none() && !m.loaded));
+    });
+    // Opened there, it is read again.
+    nimbra.update(cx, |nimbra, cx| nimbra.select_mailbox(View::Trash, cx));
+    cx.run_until_parked();
+    open_the_top(cx);
+    nimbra.read_with(cx, |nimbra, _| {
+        let mail = &nimbra.mails[nimbra.selected];
+        assert_eq!(mail.id.as_deref(), Some("t1"));
+        assert!(mail.loaded, "its text is read again");
+    });
+}
+
+#[gpui::test]
+fn a_trashed_thread_the_store_does_not_have_keeps_its_text_for_trash(
+    app: &mut gpui::TestAppContext,
+) {
+    let fake = Fake::new("me@example.com");
+    // Older than the window the store keeps: opened offline, nothing could read it again.
     fake.add(Fake::thread("t1", &["INBOX"], 1_000));
     fake.add(Fake::thread("t2", &["INBOX"], 2_000));
     let (_one, nimbra, cx) = signed_in(app, fake);
@@ -2488,22 +2557,36 @@ fn a_trashed_thread_shows_in_trash_without_a_copy_of_its_html(app: &mut gpui::Te
     });
     pick(&nimbra, cx, &["t1", "t2"]);
     nimbra.update(cx, |nimbra, cx| {
-        nimbra.remove_picked(mail::Change::Trash, cx);
-        // The rows on screen, kept for Undo, still have theirs.
-        assert!(nimbra.mails.iter().all(|m| m.html.is_some()));
-        // Trash, listed before the change, shows them, to be read again when opened.
-        let shown = nimbra.account_id.clone();
-        let mut trash = Vec::new();
-        nimbra.pending.apply(
-            View::Trash,
-            &shown,
-            &mut trash,
-            false,
-            |_| false,
-            |m| m.account.clone().unwrap_or_else(|| shown.clone()),
+        nimbra.remove_picked(mail::Change::Trash, cx)
+    });
+    nimbra.update(cx, |nimbra, _| {
+        let trash = trash_from_pending(nimbra);
+        assert_eq!(trash.len(), 2);
+        assert!(trash.iter().all(|m| m.html.is_some() && m.loaded));
+    });
+}
+
+#[test]
+fn a_thread_made_up_for_a_new_draft_keeps_its_text_for_trash() {
+    let now = chrono::Utc::now().timestamp_millis();
+    let fake = Fake::new("me@example.com");
+    fake.add(Fake::thread("t1", &["INBOX"], now - 60_000));
+    let mut app = gpui::TestAppContext::single();
+    let (_one, _ids, nimbra, cx) = launched_with(&mut app, std::slice::from_ref(&fake));
+    nimbra.update(cx, |nimbra, _| {
+        assert!(
+            nimbra.db_of(&nimbra.account_id).is_some(),
+            "the store is open"
         );
-        let ids: Vec<_> = trash.iter().filter_map(|m| m.id.as_deref()).collect();
-        assert_eq!(ids, ["t2", "t1"]);
-        assert!(trash.iter().all(|m| m.html.is_none() && !m.loaded));
+        // Its messages are only in memory.
+        let mut draft = nimbra.mails[0].clone();
+        draft.id = Some("nimbra-draft-1".into());
+        draft.row.html = Some("<p>a draft</p>".into());
+        draft.row.loaded = true;
+        let account = nimbra.account_id.clone();
+        nimbra.reflect(&account, &draft, mail::Change::Trash);
+        let trash = trash_from_pending(nimbra);
+        assert_eq!(trash.len(), 1);
+        assert!(trash[0].html.is_some() && trash[0].loaded);
     });
 }
