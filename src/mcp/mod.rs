@@ -115,6 +115,8 @@ pub async fn accounts() -> Result<Vec<Linked>, String> {
 /// The running server, to stop it.
 struct Running {
     stop: tokio::sync::watch::Sender<bool>,
+    /// Which start this is: a server that ends on its own clears only its own mark.
+    started: u64,
 }
 
 fn running() -> &'static Mutex<Option<Running>> {
@@ -142,30 +144,50 @@ pub fn start() {
     if sample_mail() {
         return;
     }
-    let mut running = running().lock().unwrap_or_else(PoisonError::into_inner);
-    if running.is_some() {
+    start_serving(serve);
+}
+
+/// Runs `serve` on a thread of its own unless a server is running. When it ends on its
+/// own (it couldn't listen, or the levels couldn't be read), it is no longer running, so
+/// the next start tries again.
+fn start_serving<F, Serving>(serve: F)
+where
+    F: FnOnce(tokio::sync::watch::Receiver<bool>) -> Serving + Send + 'static,
+    Serving: std::future::Future<Output = ()>,
+{
+    static STARTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut mark = running().lock().unwrap_or_else(PoisonError::into_inner);
+    if mark.is_some() {
         return;
     }
+    let started = STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let spawned = std::thread::Builder::new()
         .name("nimbra-mcp".into())
         .spawn(move || {
-            let runtime = match tokio::runtime::Builder::new_multi_thread()
+            match tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .max_blocking_threads(8)
                 .thread_name("nimbra-mcp-worker")
                 .enable_all()
                 .build()
             {
-                Ok(runtime) => runtime,
-                Err(error) => return eprintln!("nimbra: assistants: {error}"),
-            };
-            runtime.block_on(serve(stopped));
-            // Calls still running end with the runtime.
-            runtime.shutdown_timeout(Duration::from_secs(2));
+                Ok(runtime) => {
+                    runtime.block_on(serve(stopped));
+                    // Calls still running end with the runtime.
+                    runtime.shutdown_timeout(Duration::from_secs(2));
+                }
+                Err(error) => eprintln!("nimbra: assistants: {error}"),
+            }
+            // Ended without `stop` (which takes the mark first): this start's mark goes,
+            // never a newer one's.
+            let mut running = running().lock().unwrap_or_else(PoisonError::into_inner);
+            if running.as_ref().is_some_and(|r| r.started == started) {
+                *running = None;
+            }
         });
     if spawned.is_ok() {
-        *running = Some(Running { stop });
+        *mark = Some(Running { stop, started });
     }
 }
 
@@ -187,9 +209,18 @@ async fn serve(mut stopped: tokio::sync::watch::Receiver<bool>) {
         Ok(Err(error)) => return eprintln!("nimbra: assistants: {error:#}"),
         Err(_) => return,
     }
-    let listener = match peer::Listener::bind() {
-        Ok(listener) => listener,
-        Err(error) => return eprintln!("nimbra: assistants: {error:#}"),
+    // Turned off and on again quickly, the last server may still be letting go of the
+    // socket: tried again for a moment before giving up.
+    let mut tries = 0;
+    let listener = loop {
+        match peer::Listener::bind() {
+            Ok(listener) => break listener,
+            Err(_) if tries < 5 && !*stopped.borrow() => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(error) => return eprintln!("nimbra: assistants: {error:#}"),
+        }
     };
     loop {
         tokio::select! {

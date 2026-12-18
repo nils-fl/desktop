@@ -707,3 +707,76 @@ async fn only_nimbras_signed_helper_passes_the_signature_check() {
         listener.close();
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_could_not_listen_lets_the_next_start_try_again() {
+    let _serial = super::tests_serial().await;
+    let wait_until_stopped = || async {
+        for _ in 0..100 {
+            if super::running().lock().unwrap().is_none() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("still marked running");
+    };
+    // It ends at once, as when the socket can't be had.
+    super::start_serving(|_stopped| async {});
+    wait_until_stopped().await;
+
+    let (served, serving) = std::sync::mpsc::channel();
+    super::start_serving(move |mut stopped| async move {
+        served.send(()).unwrap();
+        let _ = stopped.changed().await;
+    });
+    serving
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("started again");
+    // A stop and a start, as before.
+    super::stop();
+    wait_until_stopped().await;
+    let (served, serving) = std::sync::mpsc::channel();
+    super::start_serving(move |mut stopped| async move {
+        served.send(()).unwrap();
+        let _ = stopped.changed().await;
+    });
+    serving
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("started after a stop");
+    super::stop();
+    wait_until_stopped().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_ending_after_a_newer_one_started_leaves_it_running() {
+    let _serial = super::tests_serial().await;
+    // The old server takes its time to end after the stop.
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let (ended, old_ended) = std::sync::mpsc::channel();
+    super::start_serving(move |_stopped| async move {
+        let _ = released.await;
+        ended.send(()).unwrap();
+    });
+    super::stop();
+    let (served, serving) = std::sync::mpsc::channel();
+    super::start_serving(move |mut stopped| async move {
+        served.send(()).unwrap();
+        let _ = stopped.changed().await;
+    });
+    serving
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the new one started");
+    let newer = super::running().lock().unwrap().as_ref().map(|r| r.started);
+    assert!(newer.is_some());
+
+    release.send(()).unwrap();
+    old_ended
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the old one ended");
+    for _ in 0..25 {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let now = super::running().lock().unwrap().as_ref().map(|r| r.started);
+        assert_eq!(now, newer, "the new one is still marked running");
+    }
+    super::stop();
+}
