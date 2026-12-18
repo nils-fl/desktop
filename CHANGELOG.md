@@ -12,6 +12,7 @@
 ### Fixed
 - **An account that can't be checked no longer empties All inboxes.** When one account couldn't be checked in time, for example on a busy computer, its mail left the list and All inboxes could show Inbox zero with mail still in it. Its emails now stay in the list as they were until it can be checked again.
 - **A reply you just sent shows as it went.** Sending a reply right after a change, such as taking its signature off, could show the draft saved before that change in the conversation, as if it were the message, until you opened it again. The email itself went out as you wrote it. The conversation now leaves your draft out while the reply waits to go and shows the sent message as soon as it's sent.
+- **Search no longer quits Nimbra on some previews.** A search could crash when the preview of a match was cut right after a no-break space or another wide space. It now starts the preview at the next word. Thanks, [nils-fl](https://github.com/nils-fl).
 
 ## [0.1.72] - 2026-12-18
 
