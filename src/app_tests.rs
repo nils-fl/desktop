@@ -456,6 +456,80 @@ fn nothing_opens_until_asked() {
 }
 
 #[test]
+fn a_remote_image_that_failed_is_asked_for_again_once_a_conversation_opens() {
+    let mut app = gpui::TestAppContext::single();
+    let (_one, nimbra, cx) = open(&mut app);
+    let url = "https://images.example.com/logo.png".to_string();
+    let state = |nimbra: &Entity<Nimbra>, cx: &mut gpui::VisualTestContext| {
+        nimbra.read_with(cx, |n, _| {
+            (
+                n.image_requests.contains(&url),
+                n.image_failed.contains(&url),
+            )
+        })
+    };
+    nimbra.update(cx, |n, cx| {
+        n.image_requests.insert(url.clone());
+        n.image_fetched(url.clone(), Err(anyhow::anyhow!("the server hung up")), cx);
+    });
+    // Not asked for again as the message is drawn again, nor taken for asked.
+    assert_eq!(state(&nimbra, cx), (false, true));
+    assert!(!nimbra.read_with(cx, |n, _| n.image_waits(&url)));
+    // Opened again: it may load now.
+    nimbra.update(cx, |n, cx| n.open_selected(cx));
+    cx.run_until_parked();
+    assert_eq!(state(&nimbra, cx), (false, false));
+    assert!(nimbra.read_with(cx, |n, _| n.image_waits(&url)));
+}
+
+#[test]
+fn remote_images_kept_past_their_limit_go_as_a_conversation_opens() {
+    let mut app = gpui::TestAppContext::single();
+    let (_one, nimbra, cx) = open(&mut app);
+    let keep = |nimbra: &Entity<Nimbra>, cx: &mut gpui::VisualTestContext, count: usize| {
+        nimbra.update(cx, |n, cx| {
+            for i in 0..count {
+                let url = format!("https://images.example.com/{i}.png");
+                let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, Vec::new());
+                n.image_requests.insert(url.clone());
+                n.images.insert(url, Arc::new(image));
+            }
+            n.open_selected(cx);
+        });
+        cx.run_until_parked();
+        nimbra.read_with(cx, |n, _| (n.images.len(), n.image_requests.len()))
+    };
+    assert_eq!(
+        keep(&nimbra, cx, 10),
+        (10, 10),
+        "a few stay for when they show again"
+    );
+    // One drawn: GPUI keeps it decoded until it is let go.
+    let drawn = nimbra
+        .read_with(cx, |n, _| n.images.values().next().cloned())
+        .expect("kept");
+    struct Shown(Arc<gpui::Image>);
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::img(self.0.clone()).size(px(10.))
+        }
+    }
+    let view = cx.update(|_, cx| cx.new(|_| Shown(drawn.clone())));
+    cx.draw(
+        gpui::point(px(0.), px(0.)),
+        gpui::size(px(10.), px(10.)),
+        |_, _| view.into_any_element(),
+    );
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| drawn.is_asset_cached(cx)));
+    assert_eq!(keep(&nimbra, cx, 500), (0, 0), "past the limit they go");
+    assert!(
+        !cx.update(|_, cx| drawn.is_asset_cached(cx)),
+        "and what was decoded of them"
+    );
+}
+
+#[test]
 fn c_opens_the_composer() {
     let mut app = gpui::TestAppContext::single();
     let (_one, nimbra, cx) = open(&mut app);

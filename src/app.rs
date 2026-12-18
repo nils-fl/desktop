@@ -1719,6 +1719,9 @@ pub struct Nimbra {
     /// Remote images the user asked to load, by URL. Nothing is fetched before that.
     images: HashMap<String, Arc<gpui::Image>>,
     image_requests: HashSet<String>,
+    /// Remote images whose fetch failed: not asked for again until a conversation is
+    /// opened (`images_on_open`).
+    image_failed: HashSet<String>,
     /// Threads visited before / after the current one, for the back and forward buttons.
     back: Vec<usize>,
     forward: Vec<usize>,
@@ -2330,6 +2333,7 @@ impl Nimbra {
             reload_gen: 0,
             images: HashMap::new(),
             image_requests: HashSet::new(),
+            image_failed: HashSet::new(),
             back: Vec::new(),
             forward: Vec::new(),
         };

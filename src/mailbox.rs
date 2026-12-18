@@ -3028,6 +3028,7 @@ impl Nimbra {
     /// then; see `load_selected`.
     pub(super) fn open_selected(&mut self, cx: &mut Context<Self>) {
         self.reader_idle = false;
+        self.images_on_open(cx);
         self.kept_unread = None;
         // One left before its content came is read now.
         if let Some((id, account)) = self.read_on_load.take()

@@ -6,6 +6,10 @@ use super::*;
 use crate::data::Header;
 use crate::print;
 
+/// Remote images kept in memory across conversations: past this many they go as the next
+/// conversation is opened (`Nimbra::images_on_open`).
+const KEPT_IMAGES: usize = 200;
+
 /// "Fri, Nov 21, 2026 at 9:41 PM", as the Mac shows dates (`when`); empty when unknown.
 pub(super) fn long_date(timestamp_ms: i64) -> String {
     if timestamp_ms <= 0 {
@@ -1672,10 +1676,12 @@ impl Nimbra {
 
     /// Fetches the remote images of a message after the user asked for them.
     fn load_images(&mut self, sources: Vec<String>, cx: &mut Context<Self>) {
-        // At most 16 more each time: a message drawn again asks for the next ones.
+        // At most 16 more each time: a message drawn again asks for the next ones. One
+        // that failed waits for a conversation to be opened (`images_on_open`): asked
+        // again at each drawing, an image that cannot load would be fetched without end.
         let new: Vec<String> = sources
             .into_iter()
-            .filter(|url| !self.image_requests.contains(url))
+            .filter(|url| self.image_waits(url))
             .take(16)
             .collect();
         for url in new {
@@ -1688,25 +1694,56 @@ impl Nimbra {
                     .background_executor()
                     .spawn(async move { rich::fetch_image(&fetch_url) })
                     .await;
-                let Ok((kind, bytes)) = result else {
-                    return;
-                };
-                let format = match kind {
-                    rich::ImageKind::Png => gpui::ImageFormat::Png,
-                    rich::ImageKind::Jpeg => gpui::ImageFormat::Jpeg,
-                    rich::ImageKind::Gif => gpui::ImageFormat::Gif,
-                    rich::ImageKind::Webp => gpui::ImageFormat::Webp,
-                };
-                this.update(cx, |this, cx| {
-                    this.images
-                        .insert(url, Arc::new(gpui::Image::from_bytes(format, bytes)));
-                    cx.notify();
-                })
-                .ok();
+                this.update(cx, |this, cx| this.image_fetched(url, result, cx))
+                    .ok();
             })
             .detach();
         }
         cx.notify();
+    }
+
+    /// A remote image fetched, or not: kept to draw, or left to be asked for again once a
+    /// conversation is opened.
+    pub(super) fn image_fetched(
+        &mut self,
+        url: String,
+        result: anyhow::Result<(rich::ImageKind, Vec<u8>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok((kind, bytes)) = result else {
+            self.image_requests.remove(&url);
+            self.image_failed.insert(url);
+            return;
+        };
+        let format = match kind {
+            rich::ImageKind::Png => gpui::ImageFormat::Png,
+            rich::ImageKind::Jpeg => gpui::ImageFormat::Jpeg,
+            rich::ImageKind::Gif => gpui::ImageFormat::Gif,
+            rich::ImageKind::Webp => gpui::ImageFormat::Webp,
+        };
+        self.images
+            .insert(url, Arc::new(gpui::Image::from_bytes(format, bytes)));
+        cx.notify();
+    }
+
+    /// Whether the remote image `url` is still to be fetched: not asked for yet, and not
+    /// failed since a conversation was last opened.
+    pub(super) fn image_waits(&self, url: &str) -> bool {
+        !self.image_requests.contains(url) && !self.image_failed.contains(url)
+    }
+
+    /// A conversation is opened: images that failed may load now, and past `KEPT_IMAGES`
+    /// the images kept so far go (fetched again if shown again), with what GPUI decoded of
+    /// them to draw them. Let go only here, never while a conversation is drawn, which
+    /// would ask again for the ones it shows.
+    pub(super) fn images_on_open(&mut self, cx: &mut App) {
+        self.image_failed.clear();
+        if self.images.len() > KEPT_IMAGES {
+            for (_, image) in self.images.drain() {
+                image.remove_asset(cx);
+            }
+            self.image_requests.clear();
+        }
     }
 
     /// Where the first word a search found is, `y` down its element: once a search has
@@ -1775,7 +1812,7 @@ impl Nimbra {
         let sources = rich::image_sources(blocks);
         let shown = self.reader_images_shown(thread);
         let asked = shown && !self.settings.reader_images;
-        let mut pending = shown && sources.iter().any(|src| !self.image_requests.contains(src));
+        let mut pending = shown && sources.iter().any(|src| self.image_waits(src));
         let drafts = self.in_drafts();
         if pending
             && (self.settings.load_images
