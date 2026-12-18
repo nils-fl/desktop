@@ -673,6 +673,80 @@ fn a_draft_deleted_elsewhere_comes_back_to_be_sent_again_as_a_new_message() {
 }
 
 #[test]
+fn a_message_closed_before_its_account_connects_is_saved_once_it_does() {
+    let fake = Fake::new("me@example.com");
+    let mut app = gpui::TestAppContext::single();
+    let (_one, nimbra, cx) = open(&mut app);
+    // The account is opening, its sign-in not read yet (as just after launch).
+    let (id, generation) = nimbra.update(cx, |nimbra, cx| {
+        let id = mail::new_account_id().expect("an account id");
+        nimbra
+            .settings
+            .accounts
+            .push(account(&id, "me@example.com", None));
+        nimbra.reset_account(id.clone(), cx);
+        (id, nimbra.account_gen)
+    });
+    cx.run_until_parked();
+    write_new(cx, "mira@example.com", "Lunch", "See you at noon");
+    // Closed with Save before it could be saved.
+    nimbra.update(cx, |nimbra, cx| {
+        assert!(nimbra.connection.is_none());
+        if let Some(composer) = &mut nimbra.compose {
+            composer.keep_draft = true;
+        }
+        nimbra.close_compose(cx);
+    });
+    cx.run_until_parked();
+    let (waiting, warns) = nimbra.read_with(cx, |nimbra, cx| {
+        (nimbra.parked.len(), nimbra.would_lose(cx))
+    });
+    assert_eq!(waiting, 1, "kept until it can be saved, not dropped");
+    assert!(warns, "quitting now would lose it");
+    assert!(fake.drafts.lock().unwrap().is_empty());
+    // The sign-in is read: the message is saved to Drafts.
+    nimbra.update(cx, |nimbra, cx| {
+        nimbra.connected(generation, &id, Ok(Some(fake.clone())), false, cx);
+    });
+    wait(cx, Duration::from_secs(5));
+    assert_eq!(fake.drafts.lock().unwrap().len(), 1, "saved as a draft");
+    assert!(nimbra.read_with(cx, |nimbra, _| nimbra.parked.is_empty()));
+}
+
+#[test]
+fn a_message_from_another_connected_account_is_saved_as_it_closes() {
+    let shown = Fake::new("me@example.com");
+    let other = Fake::new("work@example.com");
+    let mut app = gpui::TestAppContext::single();
+    let (_one, nimbra, cx) = signed_in(&mut app, shown.clone());
+    let work = mail::new_account_id().expect("an account id");
+    nimbra.update(cx, |nimbra, _| {
+        nimbra
+            .settings
+            .accounts
+            .push(account(&work, "work@example.com", None));
+        nimbra.others.insert(work.clone(), other.clone());
+        // The account shown is between connections.
+        nimbra.connection = None;
+    });
+    write_new(cx, "mira@example.com", "Lunch", "See you at noon");
+    nimbra.update(cx, |nimbra, cx| {
+        if let Some(composer) = &mut nimbra.compose {
+            composer.account = Some(work.clone());
+            composer.keep_draft = true;
+        }
+        nimbra.close_compose(cx);
+    });
+    wait(cx, Duration::from_secs(5));
+    assert_eq!(
+        other.drafts.lock().unwrap().len(),
+        1,
+        "saved in its own account"
+    );
+    assert!(shown.drafts.lock().unwrap().is_empty());
+}
+
+#[test]
 fn a_message_sent_later_goes_at_the_first_check_once_it_is_due() {
     let fake = Fake::new("me@example.com");
     let mut app = gpui::TestAppContext::single();

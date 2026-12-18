@@ -3303,10 +3303,16 @@ impl Nimbra {
         self.composer_gone(cx);
         composer.suggest = None;
         let unsaved = composer.saving || (composer.dirty() && composer.has_content(cx));
-        if self.connection.is_some() && unsaved {
+        if unsaved {
             let serial = composer.serial;
+            // Saved through its own account's connection, which need not be the account
+            // shown. Without one yet (just after launch), it waits parked and is saved once
+            // that account connects (`save_waiting_drafts`).
+            let connected = self.client_for(composer.account.as_deref()).is_some();
             self.parked.push((Parked::Closing, composer));
-            self.save_composer(serial, false, cx);
+            if connected {
+                self.save_composer(serial, false, cx);
+            }
         } else if composer.draft_id.is_some() && composer.listed_as.is_none() {
             // Saved already (as typing paused): in Drafts now all the same, its composer
             // kept for Edit draft on that row until Drafts is listed again.
@@ -3339,6 +3345,27 @@ impl Nimbra {
             }
         }
         cx.notify();
+    }
+
+    /// Saves the closed composers that waited for their account's connection: closed with
+    /// edits while it had none (`close_compose`).
+    pub(super) fn save_waiting_drafts(&mut self, cx: &mut Context<Self>) {
+        let waiting: Vec<u64> = self
+            .parked
+            .iter()
+            .filter(|(kind, c)| {
+                *kind == Parked::Closing
+                    && !c.saving
+                    && !c.sending
+                    && c.dirty()
+                    && c.has_content(cx)
+                    && self.client_for(c.account.as_deref()).is_some()
+            })
+            .map(|(_, c)| c.serial)
+            .collect();
+        for serial in waiting {
+            self.save_composer(serial, false, cx);
+        }
     }
 
     /// The Discard button: closes the composer and deletes its draft, unless undone.

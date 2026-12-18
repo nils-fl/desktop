@@ -825,8 +825,16 @@ impl Nimbra {
                 let account = composer.account.as_deref().unwrap_or(&self.account_id);
                 composer.dirty() && unkeepable(account) && composer.has_content(cx)
             });
+        // Closed with edits while its account had no connection yet (`close_compose`): with
+        // no connection it cannot be written down for later either (`leaving`).
+        let waiting = self.parked.iter().any(|(kind, composer)| {
+            *kind == Parked::Closing
+                && composer.dirty()
+                && self.client_for(composer.account.as_deref()).is_none()
+                && composer.has_content(cx)
+        });
         let changing = !self.outbox.changes.is_empty() && unkeepable(&self.account_id);
-        sending || writing || changing || !self.homeless.is_empty()
+        sending || writing || waiting || changing || !self.homeless.is_empty()
     }
 
     pub(super) fn store_of(&self, account: &str) -> Option<Arc<crate::store::Store>> {

@@ -100,6 +100,7 @@ impl Nimbra {
                         match result {
                             Ok(client) => {
                                 this.connection = Some(this.signed_in_again(client));
+                                this.save_waiting_drafts(cx);
                                 this.open_store(cx);
                             }
                             // Given up on meanwhile (Use an app password, while it waited):
@@ -389,6 +390,7 @@ impl Nimbra {
         match after_keychain(&connection, sign_in) {
             Keychain::Found => {
                 self.connection = connection.ok().flatten();
+                self.save_waiting_drafts(cx);
                 self.open_store(cx);
             }
             Keychain::SignIn => self.sign_in(cx),
@@ -493,6 +495,7 @@ impl Nimbra {
                             this.open_other_store(id, cx);
                         }
                     }
+                    this.save_waiting_drafts(cx);
                     cx.notify();
                 })
                 .ok();
@@ -527,6 +530,7 @@ impl Nimbra {
                         this.open_other_store(id, cx);
                     }
                 }
+                this.save_waiting_drafts(cx);
                 cx.notify();
             })
             .ok();
@@ -1241,6 +1245,7 @@ impl Nimbra {
                         match result {
                             Ok(client) => {
                                 this.connection = Some(this.signed_in_again(client));
+                                this.save_waiting_drafts(cx);
                                 this.notice = None;
                                 this.check_photo_again(cx);
                             }
@@ -1432,6 +1437,7 @@ impl Nimbra {
                         match result {
                             Ok(client) => {
                                 this.connection = Some(this.signed_in_again(client));
+                                this.save_waiting_drafts(cx);
                                 match granted {
                                     Granted::Delete(ids) => this.delete_forever(ids, cx),
                                     Granted::Empty(bin) => {
@@ -1818,6 +1824,7 @@ impl Nimbra {
                         .detach();
                 }
                 this.connection = Some(connection);
+                this.save_waiting_drafts(cx);
                 this.refresh_labels(true, cx);
                 this.refresh(cx);
                 cx.notify();
