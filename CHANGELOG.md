@@ -24,6 +24,7 @@
 - **A forgotten assistant loses its tools at once.** Forgetting an assistant in Settings › Assistants MCP while it was connected left its tools working until it reconnected. Its calls are now refused right away, and if Forget can't be saved, the page says so. Thanks, [nils-fl](https://github.com/nils-fl).
 - **The assistants' server starts again after a failed start.** If Nimbra's MCP server couldn't start, turning it off and on in Settings › Assistants MCP did nothing until Nimbra restarted. It now tries again. Thanks, [nils-fl](https://github.com/nils-fl).
 - **A Mac update counts as ready only once it's fully checked.** An update cut short while it was being prepared could be taken as ready. It now counts only after its signature and version pass, and its signature is checked again right before it replaces Nimbra. Thanks, [nils-fl](https://github.com/nils-fl).
+- **A picture that failed to load is tried again.** A remote picture in an email that failed once wasn't asked for again until Nimbra restarted. It's now tried again when you open the conversation, and Nimbra lets go of old pictures once it holds many, so it uses less memory. Thanks, [nils-fl](https://github.com/nils-fl).
 
 ## [0.1.72] - 2026-12-18
 
