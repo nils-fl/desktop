@@ -43,6 +43,7 @@
 - **Linux: no more crash as Nimbra quits.** Nimbra could crash on the way out while it was still saving mail.
 - **Each conversation opens at its top.** After you scrolled down an email and then opened another, especially the next one after Done, it could open part-way down, where the last one was. Every conversation now opens at its top.
 - **Marking mail done works again after a connection slips.** On IMAP accounts, a connection to the server could fall a reply behind, after which marking mail done, loading the list and checking for mail kept failing for a while. Nimbra now notices, connects again and tries once more.
+- **Labels you make in another account stay in All inboxes.** A label made for another account's thread from All inboxes could disappear at the next check. It now stays, and All inboxes no longer pauses to read your other accounts' labels. Thanks, [nils-fl](https://github.com/nils-fl).
 
 ## [0.1.72] - 2026-12-18
 
