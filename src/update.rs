@@ -211,9 +211,38 @@ fn staged_app() -> Option<PathBuf> {
 /// The version waiting in the caches, if one is (and it is newer than this one).
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn staged() -> Option<String> {
-    let app = staged_app()?;
-    let version = version_of(&app)?;
+    staged_in(&work_dir()?)
+}
+
+/// The version of the app waiting in `work`, if it is newer than this one. Only an app that
+/// passed every check is there by that name (`promote`); one cut short by a quit or crash
+/// is still `Nimbra.app.partial`, and never counts.
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn staged_in(work: &Path) -> Option<String> {
+    let version = version_of(&work.join("Nimbra.app"))?;
     newer(&version, env!("CARGO_PKG_VERSION")).then_some(version)
+}
+
+/// The checked app `partial` takes the place of the one ready to install, `ready`: renamed,
+/// so it is either there whole or not at all.
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn promote(partial: &Path, ready: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(ready) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    std::fs::rename(partial, ready)?;
+    Ok(())
+}
+
+/// Whether `app` is signed by Nimbra's team, whole and unchanged.
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn signed(app: &Path) -> Result<()> {
+    run(Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict", "-R"])
+        .arg(format!("={REQUIREMENT}"))
+        .arg(app))
+    .with_context(|| t!("system-update-error-not-signed"))
 }
 
 /// Whether `a` is a newer `x.y.z` than `b`.
@@ -447,7 +476,11 @@ fn fetch_and_unpack(
         ])
         .arg(&mount)
         .arg(&dmg))?;
-    let staged = work.join("Nimbra.app");
+    // Copied and checked under another name: only once every check has passed is it the
+    // app ready to install (`promote`), so a quit or crash on the way leaves nothing that
+    // counts as ready (`staged`).
+    let staged = work.join("Nimbra.app.partial");
+    let _ = std::fs::remove_dir_all(&staged);
     let copied = run(Command::new("/usr/bin/ditto")
         .arg(mount.join("Nimbra.app"))
         .arg(&staged));
@@ -459,11 +492,7 @@ fn fetch_and_unpack(
     let _ = std::fs::remove_file(&dmg);
 
     // Signed by this team, notarized, and the version it says it is.
-    run(Command::new("/usr/bin/codesign")
-        .args(["--verify", "--deep", "--strict", "-R"])
-        .arg(format!("={REQUIREMENT}"))
-        .arg(&staged))
-    .with_context(|| t!("system-update-error-not-signed"))?;
+    signed(&staged)?;
     run(Command::new("/usr/sbin/spctl")
         .args(["--assess", "--type", "execute"])
         .arg(&staged))
@@ -485,7 +514,7 @@ fn fetch_and_unpack(
         .args(["-d", "-r", "com.apple.quarantine"])
         .arg(&staged))
     .with_context(|| t!("system-update-error-quarantine"))?;
-    Ok(())
+    promote(&staged, &work.join("Nimbra.app"))
 }
 
 /// The version in an app's Info.plist.
@@ -534,10 +563,18 @@ pub fn install_on_quit(relaunch: bool) {
         return;
     }
     let old = app.with_extension("app.old");
-    // Paths go in as arguments, never into the script's text.
+    // Paths go in as arguments, never into the script's text. The waiting app is checked
+    // again just before it goes in (as `signed` does, once this process has quit, so
+    // quitting does not wait for it): anything could have changed it in the caches since
+    // it was checked, and it is about to replace the app in Applications.
     let script = r#"
-pid="$1"; new="$2"; app="$3"; old="$4"; relaunch="$5"
+pid="$1"; new="$2"; app="$3"; old="$4"; relaunch="$5"; requirement="$6"
 while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+if ! /usr/bin/codesign --verify --deep --strict -R "$requirement" "$new" 2>/dev/null; then
+  rm -rf "$new"
+  [ "$relaunch" = 1 ] && /usr/bin/open "$app"
+  exit 0
+fi
 rm -rf "$old"
 if mv "$app" "$old"; then
   if mv "$new" "$app"; then
@@ -558,6 +595,7 @@ exit 0
         .arg(&app)
         .arg(&old)
         .arg(if relaunch { "1" } else { "0" })
+        .arg(format!("={REQUIREMENT}"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -628,6 +666,53 @@ mod tests {
     }
 
     const SHA: &str = "d0d8030a50fa031a48be09b83a7d431be96e9d6581c54e85a04cc4da604fc81a";
+
+    /// A folder of its own for a test, empty.
+    #[cfg(target_os = "macos")]
+    fn work(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nimbra-update-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// An app at `path` whose Info.plist says `version`.
+    #[cfg(target_os = "macos")]
+    fn app(path: &Path, version: &str) {
+        std::fs::create_dir_all(path.join("Contents")).unwrap();
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>
+"#
+        );
+        std::fs::write(path.join("Contents/Info.plist"), plist).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_update_cut_short_before_its_checks_is_never_ready() {
+        let work = work("cut-short");
+        // Copied, or half copied, when the app quit: its checks never ran.
+        app(&work.join("Nimbra.app.partial"), "999.0.0");
+        assert_eq!(staged_in(&work), None);
+        // Checked: now it is the one ready.
+        promote(&work.join("Nimbra.app.partial"), &work.join("Nimbra.app")).unwrap();
+        assert_eq!(staged_in(&work).as_deref(), Some("999.0.0"));
+        assert!(!work.join("Nimbra.app.partial").exists());
+        let _ = std::fs::remove_dir_all(&work);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_checked_update_takes_the_place_of_one_ready_before() {
+        let work = work("replaced");
+        app(&work.join("Nimbra.app"), "998.0.0");
+        app(&work.join("Nimbra.app.partial"), "999.0.0");
+        promote(&work.join("Nimbra.app.partial"), &work.join("Nimbra.app")).unwrap();
+        assert_eq!(staged_in(&work).as_deref(), Some("999.0.0"));
+        let _ = std::fs::remove_dir_all(&work);
+    }
 
     #[test]
     fn progress_is_a_fraction_once_the_size_is_known() {
