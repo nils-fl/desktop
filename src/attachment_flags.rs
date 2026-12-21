@@ -17,11 +17,14 @@ const RUN: usize = 50;
 pub(super) type FilesAsked = (String, String, i64);
 
 /// A row of an account in the list: its thread, its date, and whether it does not say.
-type Shown = (String, i64, bool);
+type Shown<'a> = (&'a str, i64, bool);
 
 /// The next run of an account's rows (in the order shown) to ask about: the first of `RUN`
 /// with a row that does not say and was not asked about at its date (`asked`).
-fn next_run(rows: &[Shown], asked: impl Fn(&str, i64) -> bool) -> Option<&[Shown]> {
+fn next_run<'a, 'b>(
+    rows: &'b [Shown<'a>],
+    asked: impl Fn(&str, i64) -> bool,
+) -> Option<&'b [Shown<'a>]> {
     rows.chunks(RUN).find(|run| {
         run.iter()
             .any(|(id, at, unknown)| *unknown && !asked(id, *at))
@@ -44,7 +47,11 @@ impl Nimbra {
     /// answered), so a launch with a long list does not crowd what is opened. Called on
     /// every change, so it costs nothing when all is asked.
     pub(super) fn ask_attachment_flags(&mut self, cx: &mut Context<Self>) {
-        if self.is_demo() || self.mails.is_empty() {
+        // Nothing left that does not say (IMAP's and JMAP's rows never, Gmail's once
+        // answered): this runs on every change of the window, so it stops before anything
+        // is gathered.
+        let unknown = |mail: &Mail| mail.has_attachments.is_none() || mail.has_invite.is_none();
+        if self.is_demo() || !self.mails.iter().any(unknown) {
             return;
         }
         let view = self.mailbox;
@@ -56,8 +63,9 @@ impl Nimbra {
         if matches!(view, View::Label(_)) && label.is_none() {
             return;
         }
-        // Each account's rows, in the order shown (All inboxes mixes them).
-        let mut accounts: Vec<(String, Vec<Shown>)> = Vec::new();
+        // Each account's rows, in the order shown (All inboxes mixes them), borrowed: only
+        // the runs asked about are copied.
+        let mut accounts: Vec<(&str, Vec<Shown>)> = Vec::new();
         for mail in &self.mails {
             let Some(id) = mail
                 .id
@@ -67,33 +75,38 @@ impl Nimbra {
                 continue;
             };
             let account = self.account_of(mail);
-            let row = (
-                id.to_string(),
-                mail.timestamp_ms,
-                mail.has_attachments.is_none() || mail.has_invite.is_none(),
-            );
-            match accounts.iter_mut().find(|(a, _)| a == account) {
+            let row = (id, mail.timestamp_ms, unknown(mail));
+            match accounts.iter_mut().find(|(a, _)| *a == account) {
                 Some((_, rows)) => rows.push(row),
-                None => accounts.push((account.to_string(), vec![row])),
+                None => accounts.push((account, vec![row])),
             }
         }
+        // Each account's next run, its threads and their dates.
+        let mut runs: Vec<(String, Vec<(String, i64)>)> = Vec::new();
         for (account, rows) in accounts {
-            if self.files_asking.contains(&account) {
+            if self.files_asking.contains(account) {
                 continue;
             }
             let asked = |id: &str, at: i64| {
                 self.files_asked
-                    .contains(&(account.clone(), id.to_string(), at))
+                    .contains(&(account.to_string(), id.to_string(), at))
             };
             let Some(run) = next_run(&rows, asked) else {
                 continue;
             };
-            for (id, at, _) in run {
+            let run = run
+                .iter()
+                .map(|(id, at, _)| (id.to_string(), *at))
+                .collect();
+            runs.push((account.to_string(), run));
+        }
+        for (account, run) in runs {
+            for (id, at) in &run {
                 self.files_asked.insert((account.clone(), id.clone(), *at));
             }
-            let ids: Vec<String> = run.iter().map(|(id, _, _)| id.clone()).collect();
-            let newest = run.iter().map(|(_, at, _)| *at).max().unwrap_or(0);
-            self.ask_files(account.clone(), view, label.clone(), ids, newest, cx);
+            let newest = run.iter().map(|(_, at)| *at).max().unwrap_or(0);
+            let ids = run.into_iter().map(|(id, _)| id).collect();
+            self.ask_files(account, view, label.clone(), ids, newest, cx);
         }
     }
 
@@ -186,23 +199,21 @@ mod tests {
 
     #[test]
     fn the_next_run_is_the_first_with_a_row_not_asked_about_at_its_date() {
+        let ids: Vec<String> = (0..120).map(|n| format!("t{n}")).collect();
         let rows: Vec<Shown> = (0..120)
-            .map(|n| (format!("t{n}"), 1_000 - n as i64, n == 70 || n == 110))
+            .map(|n| (ids[n].as_str(), 1_000 - n as i64, n == 70 || n == 110))
             .collect();
         // Rows 70 and 110 do not say: the second run (50 to 99), then the third.
         let run = next_run(&rows, |_, _| false).unwrap();
-        assert_eq!((run[0].0.as_str(), run.len()), ("t50", 50));
+        assert_eq!((run[0].0, run.len()), ("t50", 50));
         let run = next_run(&rows, |id, _| id == "t70").unwrap();
-        assert_eq!((run[0].0.as_str(), run.len()), ("t100", 20));
+        assert_eq!((run[0].0, run.len()), ("t100", 20));
         assert!(next_run(&rows, |id, _| id == "t70" || id == "t110").is_none());
         // Asked about at an older date (the thread changed since): asked again.
         let run = next_run(&rows, |id, at| id == "t70" && at == 1).unwrap();
         assert_eq!(run[0].0, "t50");
         // Every row says: nothing to ask.
-        let known: Vec<Shown> = rows
-            .iter()
-            .map(|(id, at, _)| (id.clone(), *at, false))
-            .collect();
+        let known: Vec<Shown> = rows.iter().map(|(id, at, _)| (*id, *at, false)).collect();
         assert!(next_run(&known, |_, _| false).is_none());
     }
 

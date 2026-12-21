@@ -2950,6 +2950,7 @@ fn trash_from_pending(nimbra: &mut Nimbra) -> Vec<Mail> {
         false,
         |_| false,
         |m| m.account.clone().unwrap_or_else(|| shown.clone()),
+        |_| true,
     );
     trash
 }
@@ -3956,4 +3957,225 @@ fn a_long_address_in_to_never_runs_under_reply_and_cc_bcc() {
         pill.right(),
         switch.left()
     );
+}
+
+#[test]
+fn an_inbox_saved_unchanged_is_not_written_again() {
+    let now = chrono::Utc::now().timestamp_millis();
+    let fake = Fake::new("me@example.com");
+    fake.add(Fake::thread("t1", &["INBOX"], now - 60_000));
+    fake.add(Fake::thread("t2", &["INBOX"], now - 120_000));
+    let mut app = gpui::TestAppContext::single();
+    let (_one, _ids, nimbra, cx) = launched_with(&mut app, std::slice::from_ref(&fake));
+    cx.run_until_parked();
+    let (store, record) = nimbra.read_with(cx, |n, _| {
+        assert_eq!(n.mailbox, View::Inbox);
+        (
+            n.store.clone().expect("its store"),
+            n.record_for(View::Inbox),
+        )
+    });
+    let saved = || {
+        store
+            .load::<Vec<nimbra_core::listing::Row>>(&record)
+            .is_some()
+    };
+    nimbra.update(cx, |n, cx| n.persist(cx));
+    assert!(saved());
+    // Gone from the disk behind its back: a save of the same rows does not write them,
+    // nor does a check that found nothing new.
+    store.remove(&record);
+    nimbra.update(cx, |n, cx| n.persist(cx));
+    nimbra.update(cx, |n, cx| n.refresh(cx));
+    cx.run_until_parked();
+    assert!(!saved(), "nothing changed: not written again");
+    // New mail: written.
+    fake.add(Fake::thread("t3", &["INBOX"], now));
+    fake.changes.lock().unwrap().threads = vec!["t3".to_string()];
+    nimbra.update(cx, |n, cx| n.refresh(cx));
+    cx.run_until_parked();
+    assert!(saved(), "a row came: saved");
+    // Written elsewhere (`refresh_inboxes_saved`), or cleared: saved again next time.
+    store.remove(&record);
+    nimbra.update(cx, |n, cx| {
+        n.inbox_rows_saved = None;
+        n.persist(cx)
+    });
+    assert!(saved());
+}
+
+#[test]
+fn an_inbox_print_tells_its_record_and_what_its_rows_show() {
+    use super::mailbox::rows_print;
+    use nimbra_core::listing::{Earlier, Row, Shared};
+    let print = |row: &Row| rows_print("inbox", std::slice::from_ref(row)).hash;
+    // Empty both ways, but another record (conversations turned off): saved to it.
+    assert_ne!(
+        rows_print("inbox", &[]).hash,
+        rows_print("messages-inbox", &[]).hash
+    );
+    let text = |line: &str| Shared::from(crate::rich::from_text(vec![line.to_string()]));
+    let row = Row {
+        id: Some("t".into()),
+        loaded: true,
+        body: text("Lunch at noon?"),
+        html: Some("<p>Lunch at noon?</p>".into()),
+        earlier: Shared::from(vec![Earlier {
+            blocks: crate::rich::from_text(vec!["Hello".into()]),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    };
+    let before = print(&row);
+    assert_eq!(print(&row.clone()), before, "a copy is the same");
+    // What comes later than the first save: the sender's brand and who the row names.
+    let mut vouched = row.clone();
+    vouched.brand_domain = Some("example.com".into());
+    assert_ne!(print(&vouched), before);
+    let mut cast = row.clone();
+    cast.cast.senders.push(nimbra_core::mail::Person {
+        name: "A".into(),
+        address: "a@example.com".into(),
+    });
+    assert_ne!(print(&cast), before);
+    // Changed in place, to text of the same size: the header (a message moved to the Bin),
+    // the HTML, and a message opened.
+    let mut moved = row.clone();
+    moved.header.bin = Some(nimbra_core::mail::Bin::Trash);
+    assert_ne!(print(&moved), before);
+    let mut html = row.clone();
+    html.html = Some("<p>Lunch at one?!</p>".into());
+    assert_ne!(print(&html), before);
+    let held = rows_print("inbox", std::slice::from_ref(&row));
+    let mut opened = row.clone();
+    opened.earlier[0].expanded = true;
+    assert_ne!(print(&opened), held.hash);
+
+    // Read again as other text of the same size once the old text is let go: never taken
+    // for it, as a print keeps the text it was made from.
+    let mut read = row.clone();
+    let first = rows_print("inbox", std::slice::from_ref(&read));
+    let at = read.body.as_ptr();
+    drop(row);
+    read.body = text("Lunch at one?!");
+    assert_ne!(read.body.as_ptr(), at);
+    assert_ne!(print(&read), first.hash);
+}
+
+#[test]
+fn another_accounts_labels_change_in_its_store_without_reading_it_here() {
+    let (work, home) = (
+        server_with("me@work.example", "w1"),
+        server_with("me@home.example", "h1"),
+    );
+    let travel = mail::Client::create_label(&*home, "Travel").expect("a label");
+    let mut app = gpui::TestAppContext::single();
+    let kept = travel.clone();
+    let (_one, ids, nimbra, cx) = launched_after(&mut app, &[work, home], |ids| {
+        left_on_all_inboxes(&ids[0]);
+        let store = crate::store::Store::open(&ids[1]).expect("its store");
+        let meta = nimbra_core::listing::Meta {
+            account: "me@home.example".to_string(),
+            labels: vec![kept],
+            ..Default::default()
+        };
+        store.save("meta", &meta).expect("its meta");
+    });
+    let trips = mail::Label {
+        name: "Trips".into(),
+        ..travel
+    };
+    nimbra.update(cx, |n, cx| {
+        n.relisted_elsewhere(&ids[1], vec![trips.clone()], cx)
+    });
+    cx.run_until_parked();
+    let store = crate::store::Store::open(&ids[1]).expect("its store");
+    let meta: nimbra_core::listing::Meta = store.load("meta").expect("still kept");
+    // Changed where it is kept: the rest of the record stays.
+    assert_eq!(meta.account, "me@home.example");
+    let names: Vec<_> = meta.labels.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["Trips"]);
+
+    // A write of the record still queued: the writer waits for it, not the window, and the
+    // labels are changed in the record as that write leaves it. Read here first, the record
+    // would be read before that write (once the read gave up waiting) and the write lost.
+    let (held, release) = crate::store::Store::temp_held();
+    held.save_soon(
+        "meta",
+        nimbra_core::listing::Meta {
+            account: "queued@home.example".to_string(),
+            ..Default::default()
+        },
+    );
+    nimbra.update(cx, |n, cx| {
+        n.other_stores.insert(ids[1].clone(), held.clone());
+        n.relisted_elsewhere(&ids[1], vec![trips], cx);
+    });
+    release.send(()).expect("the writer held");
+    assert!(crate::store::flush_store(
+        &held,
+        std::time::Instant::now() + Duration::from_secs(5)
+    ));
+    let meta: nimbra_core::listing::Meta = held.load("meta").expect("kept");
+    assert_eq!(meta.account, "queued@home.example");
+    let names: Vec<_> = meta.labels.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["Trips"]);
+}
+
+#[test]
+fn a_fill_is_started_off_the_window_and_tended_once_it_runs() {
+    let now = chrono::Utc::now().timestamp_millis();
+    let fake = Fake::new("me@example.com");
+    fake.add(Fake::thread("t1", &["INBOX"], now - 60_000));
+    let mut app = gpui::TestAppContext::single();
+    let (_one, _ids, nimbra, cx) = launched_with(&mut app, std::slice::from_ref(&fake));
+    cx.run_until_parked();
+    nimbra.update(cx, |n, cx| {
+        let account = n.account_id.clone();
+        assert!(n.fill_ready, "a mailbox was checked from the kept mail");
+        assert!(n.fills.contains_key(&account), "started at launch");
+        // Let go (as `refill` does), and tended again: started in the background, once.
+        n.fills.remove(&account);
+        n.tend_fills(cx);
+        n.tend_fills(cx);
+        assert!(
+            !n.fills.contains_key(&account),
+            "not on the window's thread"
+        );
+        assert!(n.fills_starting.contains(&account));
+    });
+    cx.run_until_parked();
+    nimbra.update(cx, |n, cx| {
+        let account = n.account_id.clone();
+        assert!(n.fills.contains_key(&account), "taken in once started");
+        assert!(n.fills_starting.is_empty());
+        assert!(
+            !n.fills[&account].progress().paused,
+            "let go on once taken in: nothing is loading or cooling"
+        );
+        // Started held, so it fetches nothing before the window knows whether it may.
+        let client = n.client_for(Some(&account)).expect("its connection");
+        let db = n.db_of(&account).expect("its store");
+        let held = Nimbra::started_held(
+            nimbra_core::mailstore::Backfill::start,
+            client,
+            db,
+            nimbra_core::mailstore::Pace::default(),
+        )
+        .expect("started");
+        assert!(held.progress().paused, "held until tended");
+        drop(held);
+        // Started while a page loads: still held once taken in.
+        n.loading_more = true;
+        n.fills.remove(&account);
+        n.tend_fills(cx);
+    });
+    cx.run_until_parked();
+    nimbra.update(cx, |n, cx| {
+        let account = n.account_id.clone();
+        assert!(n.fills[&account].progress().paused, "busy: held");
+        n.loading_more = false;
+        n.tend_fills(cx);
+        assert!(!n.fills[&account].progress().paused, "no longer busy");
+    });
 }

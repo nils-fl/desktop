@@ -870,6 +870,11 @@ pub struct Nimbra {
     /// The Inbox kept on this Mac is empty. Until the store is open this goes by the saved
     /// file's size, which is enough to open on Inbox Zero instead of the skeleton.
     inbox_saved_empty: bool,
+    /// The Inbox's rows as last saved to the shown account's store (`persist`): its store,
+    /// a print of the record and its rows (`mailbox::rows_print`), and when. A check that
+    /// changed none of them does not write them again, for `ROWS_SAVED_FOR`. Dropped when
+    /// the record is written or cleared elsewhere, or the store is let go.
+    inbox_rows_saved: Option<mailbox::RowsSaved>,
     /// The last All inboxes listing had every account's whole Inbox: each was reached and
     /// none had a second page. Only then does empty mean Inbox Zero there.
     all_inboxes_whole: bool,
@@ -955,6 +960,8 @@ pub struct Nimbra {
     dbs: HashMap<String, Arc<nimbra_core::mailstore::MailStore>>,
     /// The background fill of each account's older mail, while it runs.
     fills: HashMap<String, nimbra_core::mailstore::Backfill>,
+    /// The accounts whose fill is being started in the background (`tend_fills`).
+    fills_starting: HashSet<String>,
     /// A mailbox was checked from the kept mail this session: the fills may start.
     fill_ready: bool,
     /// The sidebar and Settings are redrawn now and then while a fill is under way
@@ -1396,6 +1403,8 @@ pub struct Nimbra {
     focus_restore: Option<(bool, bool)>,
     /// The line over the list while mail is checked (`ui::LoadingLine`).
     checking_line: crate::ui::LoadingLine,
+    /// When a loading line next changes on its own (`ui::redraw_at`).
+    line_timer: Option<(std::time::Instant, gpui::Task<()>)>,
     /// The light on the Inbox zero horizon while an empty inbox is checked: only for a check
     /// that takes a while, so switching accounts never flashes it.
     zero_line: crate::ui::LoadingLine,
@@ -2114,6 +2123,7 @@ impl Nimbra {
             .clamp(LIST_MIN, LIST_MAX);
         let mut this = Self {
             inbox_saved_empty: false,
+            inbox_rows_saved: None,
             all_inboxes_whole: false,
             all_inboxes_saved_empty: false,
             all_inboxes_reached: false,
@@ -2123,6 +2133,7 @@ impl Nimbra {
             other_stores: HashMap::new(),
             dbs: HashMap::new(),
             fills: HashMap::new(),
+            fills_starting: HashSet::new(),
             fill_ready: false,
             watching_fills: false,
             bars: HashMap::new(),
@@ -2279,6 +2290,7 @@ impl Nimbra {
             filter_switched: None,
             fold_gen: 0,
             checking_line: Default::default(),
+            line_timer: None,
             zero_line: crate::ui::LoadingLine::patient(Duration::from_millis(700)),
             reader_line: Default::default(),
             finder_line: Default::default(),
@@ -3736,7 +3748,7 @@ impl Nimbra {
     fn row_of(&self, key: &str, account: &str) -> Option<usize> {
         self.mails
             .iter()
-            .position(|m| message_window::key_of(m) == key && self.account_of(m) == account)
+            .position(|m| message_window::has_key(m, key) && self.account_of(m) == account)
     }
 
     fn thread_key(&self, mail: &Mail) -> ThreadKey {
@@ -4009,6 +4021,7 @@ impl Nimbra {
             // sign-in checks) opens it where it was. Only signing out or removing the
             // account deletes it.
             self.store = None;
+            self.inbox_rows_saved = None;
             self.checks.forget();
             self.offline = false;
             self.stop_retrying();
@@ -5187,13 +5200,16 @@ impl Nimbra {
             && self.pull == 0.;
         let reading = self.reader_loading();
         let searching = self.finder_open && self.finder_coming.server;
-        if self.zero_line.update(zero_waiting_now)
-            | self.checking_line.update(checking)
-            | self.reader_line.update(reading)
-            | self.finder_line.update(searching)
-        {
-            window.request_animation_frame();
-        }
+        let at = [
+            self.zero_line.update(zero_waiting_now),
+            self.checking_line.update(checking),
+            self.reader_line.update(reading),
+            self.finder_line.update(searching),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        crate::ui::redraw_at(at, &mut self.line_timer, cx);
         self.frame = Some(crate::csd::content_bounds(window));
         // The update's progress stays on screen while Nimbra is the app in use. Asked of the
         // app, not of its key window: opening or clicking the card itself moves the key
