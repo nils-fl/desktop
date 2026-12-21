@@ -236,9 +236,6 @@ impl Nimbra {
                     .id("clear-picked")
                     .press(t)
                     .tooltip(tip(t.dark, t!("list-clear-selection"), "esc"))
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        this.set_hint(*hovered, "Clear selection", "esc", cx)
-                    }))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.picked.clear();
                         cx.notify();

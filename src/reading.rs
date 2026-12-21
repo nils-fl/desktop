@@ -2524,19 +2524,10 @@ impl Nimbra {
                     t!("reading-mark-done"),
                     crate::shortcuts::label("mark-done"),
                 ))
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    this.set_hint(
-                        *hovered,
-                        "reading-mark-done",
-                        crate::shortcuts::label("mark-done"),
-                        cx,
-                    )
-                }))
                 .on_click(cx.listener(|this, _, _, cx| this.mark_done(cx))),
         )
         .child({
-            // In Drafts it deletes the draft itself (`sync`). Message keys: the hover hints
-            // know a button by its key (`set_hint`).
+            // In Drafts it deletes the draft itself (`sync`).
             let trash = if self.mailbox.base() == View::Drafts {
                 "reading-discard-draft"
             } else {
@@ -2550,9 +2541,6 @@ impl Nimbra {
                     crate::i18n::lookup(trash, None),
                     crate::shortcuts::label("trash"),
                 ))
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    this.set_hint(*hovered, trash, crate::shortcuts::label("trash"), cx)
-                }))
                 .on_click(cx.listener(|this, _, _, cx| this.trash(cx)))
         })
         .child({
@@ -2567,14 +2555,6 @@ impl Nimbra {
                     t!("reading-snooze"),
                     crate::shortcuts::label("snooze"),
                 ))
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    this.set_hint(
-                        *hovered,
-                        "reading-snooze",
-                        crate::shortcuts::label("snooze"),
-                        cx,
-                    )
-                }))
                 .child(
                     gpui::canvas(
                         move |bounds, _, _| {
@@ -2604,7 +2584,6 @@ impl Nimbra {
         starred: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        // Message keys: the hover hints know a button by its key (`set_hint`).
         // Mark as unread for what is read (an open conversation, nearly always), else Mark as
         // read; for several, as `toggle_unread` does to them.
         let unread = if self.picked.len() >= 2 {
@@ -2632,14 +2611,6 @@ impl Nimbra {
                         crate::i18n::lookup(read_key, None),
                         crate::shortcuts::label("mark-unread"),
                     ))
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        this.set_hint(
-                            *hovered,
-                            read_key,
-                            crate::shortcuts::label("mark-unread"),
-                            cx,
-                        )
-                    }))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_unread(cx))),
             )
         })
@@ -2652,9 +2623,6 @@ impl Nimbra {
                     crate::i18n::lookup(star, None),
                     crate::shortcuts::label("toggle-star"),
                 ))
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    this.set_hint(*hovered, star, crate::shortcuts::label("toggle-star"), cx)
-                }))
                 .when(starred, |d| d.bg(t.selected))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_star(cx))),
         )
@@ -2670,14 +2638,6 @@ impl Nimbra {
                         t!("reading-add-label"),
                         crate::shortcuts::label("label"),
                     ))
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        this.set_hint(
-                            *hovered,
-                            "reading-add-label",
-                            crate::shortcuts::label("label"),
-                            cx,
-                        )
-                    }))
                     .when(self.menu == Some(Menu::Labels), |d| d.bg(t.selected))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_menu(Menu::Labels, window, cx)
@@ -2691,9 +2651,6 @@ impl Nimbra {
                 .child(menus::anchor_for(&self.menu_anchors, Menu::MoveTo))
                 .press(t)
                 .tooltip(tip(t.dark, t!("reading-move-to"), ""))
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    this.set_hint(*hovered, "reading-move-to", "", cx)
-                }))
                 .on_click(
                     cx.listener(|this, _, window, cx| this.toggle_menu(Menu::MoveTo, window, cx)),
                 ),
@@ -2705,9 +2662,6 @@ impl Nimbra {
                 .child(menus::anchor_for(&self.menu_anchors, Menu::More))
                 .press(t)
                 .tooltip(tip(t.dark, t!("reading-more-actions"), ""))
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    this.set_hint(*hovered, "reading-more-actions", "", cx)
-                }))
                 .when(self.menu == Some(Menu::More), |d| d.bg(t.selected))
                 .on_click(
                     cx.listener(|this, _, window, cx| this.toggle_menu(Menu::More, window, cx)),
@@ -2876,7 +2830,7 @@ impl Nimbra {
                 toolbar(t)
                     .child({
                         // No split: back to the list it replaced (Esc). `what` is a
-                        // message key, which also names the hover hint (`set_hint`).
+                        // message key.
                         let (glyph, what, keys) = if self.no_split() {
                             ("back", "reading-back-to-list", "esc".into())
                         } else {
@@ -2886,14 +2840,10 @@ impl Nimbra {
                                 crate::shortcuts::label("toggle-list"),
                             )
                         };
-                        let hint = keys.clone();
                         icon_button(t, glyph)
                             .id("toggle-list")
                             .press(t)
                             .tooltip(tip(t.dark, crate::i18n::lookup(what, None), keys))
-                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                this.set_hint(*hovered, what, hint.clone(), cx)
-                            }))
                             .when(!self.list_open && !self.no_split(), |d| d.bg(t.selected))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_list(cx)))
                     })
@@ -2907,21 +2857,9 @@ impl Nimbra {
                                         .id("edit-draft")
                                         .press_soft()
                                         .tooltip(tip(t.dark, t!("reading-edit-draft-tip"), ""))
-                                        .on_hover(cx.listener(
-                                            |this, hovered: &bool, window, cx| {
-                                                crate::ui::glow_hovered(
-                                                    "edit-draft",
-                                                    *hovered,
-                                                    window,
-                                                );
-                                                this.set_hint(
-                                                    *hovered,
-                                                    "reading-edit-draft-tip",
-                                                    "",
-                                                    cx,
-                                                )
-                                            },
-                                        ))
+                                        .on_hover(|hovered: &bool, window, _| {
+                                            crate::ui::glow_hovered("edit-draft", *hovered, window)
+                                        })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.open_draft(this.selected, false, cx)
                                         })),
@@ -2952,14 +2890,6 @@ impl Nimbra {
                                             t!("reading-previous-thread"),
                                             crate::shortcuts::label("prev"),
                                         ))
-                                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                            this.set_hint(
-                                                *hovered,
-                                                "reading-previous-thread",
-                                                crate::shortcuts::label("prev"),
-                                                cx,
-                                            )
-                                        }))
                                         .when(pos <= 1, |d| d.opacity(0.4))
                                         .on_click(cx.listener(|this, _, _, cx| this.step(-1, cx))),
                                 )
@@ -2972,14 +2902,6 @@ impl Nimbra {
                                             t!("reading-next-thread"),
                                             crate::shortcuts::label("next"),
                                         ))
-                                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                            this.set_hint(
-                                                *hovered,
-                                                "reading-next-thread",
-                                                crate::shortcuts::label("next"),
-                                                cx,
-                                            )
-                                        }))
                                         .when(pos >= visible.len(), |d| d.opacity(0.4))
                                         .on_click(cx.listener(|this, _, _, cx| this.step(1, cx))),
                                 )

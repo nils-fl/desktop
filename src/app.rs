@@ -1533,10 +1533,6 @@ pub struct Nimbra {
     search: Entity<TextInput>,
     query: String,
     _search_events: gpui::Subscription,
-    /// The toolbar button under the mouse (what it does, its shortcut). Shown in the strip
-    /// above an email in the original view, where a floating tooltip would be hidden
-    /// behind the native web view.
-    hint: Option<(&'static str, SharedString)>,
     /// Where a row's right-click menu opens (window coordinates), and what its items do.
     menu_at: (f32, f32),
     row_actions: Vec<RowAction>,
@@ -2431,7 +2427,6 @@ impl Nimbra {
             counts: HashMap::new(),
             labels: Vec::new(),
             checks: Checks::default(),
-            hint: None,
             menu_at: (0., 0.),
             row_actions: Vec::new(),
             more_actions: Vec::new(),
@@ -3256,27 +3251,6 @@ impl Nimbra {
                 )
                 .unwrap_or_else(|| t!("app-view-label")),
         }
-    }
-
-    fn set_hint(
-        &mut self,
-        hovered: bool,
-        label: &'static str,
-        key: impl Into<SharedString>,
-        cx: &mut Context<Self>,
-    ) {
-        if hovered {
-            self.hint = Some((label, key.into()));
-        } else if self
-            .hint
-            .as_ref()
-            .is_some_and(|(current, _)| *current == label)
-        {
-            // Only clear our own hint: moving straight to the next button sets its hint
-            // first, and that one must stay.
-            self.hint = None;
-        }
-        cx.notify();
     }
 
     /// The store record (and sync point) of a mailbox. Labels are kept by their Gmail id,

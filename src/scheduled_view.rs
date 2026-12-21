@@ -614,11 +614,7 @@ impl Nimbra {
                 .id("send-scheduled-now")
                 .press_soft()
                 .when(sending, |b| b.opacity(0.6))
-                .tooltip(tip(t.dark, t!("scheduling-send-it-now"), send_key.clone()))
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    // The hint is told apart by its message's key.
-                    this.set_hint(*hovered, "scheduling-send-it-now", send_key.clone(), cx)
-                }))
+                .tooltip(tip(t.dark, t!("scheduling-send-it-now"), send_key))
                 .on_click(cx.listener(|this, _, _, cx| this.send_scheduled_now(cx))),
             )
             .child(div().w(dp(6.)))
@@ -628,14 +624,7 @@ impl Nimbra {
                     .id("change-time")
                     .relative()
                     .press(t)
-                    .tooltip(tip(
-                        t.dark,
-                        t!("scheduling-change-time-tip"),
-                        time_key.clone(),
-                    ))
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        this.set_hint(*hovered, "scheduling-change-time-tip", time_key.clone(), cx)
-                    }))
+                    .tooltip(tip(t.dark, t!("scheduling-change-time-tip"), time_key))
                     // Where Change time's menu drops from, also when opened with H.
                     .child(
                         gpui::canvas(
@@ -658,10 +647,7 @@ impl Nimbra {
                 action_button(t, "x", &t!("scheduling-cancel"), !narrow)
                     .id("cancel-schedule")
                     .press(t)
-                    .tooltip(tip(t.dark, t!("scheduling-cancel-tip"), cancel_key.clone()))
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        this.set_hint(*hovered, "scheduling-cancel-tip", cancel_key.clone(), cx)
-                    }))
+                    .tooltip(tip(t.dark, t!("scheduling-cancel-tip"), cancel_key))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_schedule(cx))),
             )
             .child(div().flex_1())
