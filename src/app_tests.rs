@@ -3981,8 +3981,37 @@ fn a_fill_is_started_off_the_window_and_tended_once_it_runs() {
         assert!(n.fills_starting.contains(&account));
     });
     cx.run_until_parked();
-    nimbra.update(cx, |n, _| {
-        assert!(n.fills.contains_key(&n.account_id), "taken in once started");
+    nimbra.update(cx, |n, cx| {
+        let account = n.account_id.clone();
+        assert!(n.fills.contains_key(&account), "taken in once started");
         assert!(n.fills_starting.is_empty());
+        assert!(
+            !n.fills[&account].progress().paused,
+            "let go on once taken in: nothing is loading or cooling"
+        );
+        // Started held, so it fetches nothing before the window knows whether it may.
+        let client = n.client_for(Some(&account)).expect("its connection");
+        let db = n.db_of(&account).expect("its store");
+        let held = Nimbra::started_held(
+            nimbra_core::mailstore::Backfill::start,
+            client,
+            db,
+            nimbra_core::mailstore::Pace::default(),
+        )
+        .expect("started");
+        assert!(held.progress().paused, "held until tended");
+        drop(held);
+        // Started while a page loads: still held once taken in.
+        n.loading_more = true;
+        n.fills.remove(&account);
+        n.tend_fills(cx);
+    });
+    cx.run_until_parked();
+    nimbra.update(cx, |n, cx| {
+        let account = n.account_id.clone();
+        assert!(n.fills[&account].progress().paused, "busy: held");
+        n.loading_more = false;
+        n.tend_fills(cx);
+        assert!(!n.fills[&account].progress().paused, "no longer busy");
     });
 }
