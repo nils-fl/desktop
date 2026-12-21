@@ -2763,6 +2763,7 @@ impl Nimbra {
                     false,
                     |_| false,
                     |m| m.account.clone().unwrap_or_else(|| shown.clone()),
+                    |a| spaces::in_shown_space(&self.settings, a),
                 );
             }
         }
@@ -2783,6 +2784,7 @@ impl Nimbra {
             false,
             |_| false,
             |m| m.account.clone().unwrap_or_else(|| shown.clone()),
+            |a| spaces::in_shown_space(&self.settings, a),
         );
         let pending = std::mem::take(&mut self.pending);
         let notice = self.notice.clone();
