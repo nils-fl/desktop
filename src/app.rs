@@ -1394,6 +1394,8 @@ pub struct Nimbra {
     focus_restore: Option<(bool, bool)>,
     /// The line over the list while mail is checked (`ui::LoadingLine`).
     checking_line: crate::ui::LoadingLine,
+    /// When a loading line next changes on its own (`ui::redraw_at`).
+    line_timer: Option<(std::time::Instant, gpui::Task<()>)>,
     /// The light on the Inbox zero horizon while an empty inbox is checked: only for a check
     /// that takes a while, so switching accounts never flashes it.
     zero_line: crate::ui::LoadingLine,
@@ -2277,6 +2279,7 @@ impl Nimbra {
             filter_switched: None,
             fold_gen: 0,
             checking_line: Default::default(),
+            line_timer: None,
             zero_line: crate::ui::LoadingLine::patient(Duration::from_millis(700)),
             reader_line: Default::default(),
             finder_line: Default::default(),
@@ -5184,13 +5187,16 @@ impl Nimbra {
             && self.pull == 0.;
         let reading = self.reader_loading();
         let searching = self.finder_open && self.finder_coming.server;
-        if self.zero_line.update(zero_waiting_now)
-            | self.checking_line.update(checking)
-            | self.reader_line.update(reading)
-            | self.finder_line.update(searching)
-        {
-            window.request_animation_frame();
-        }
+        let at = [
+            self.zero_line.update(zero_waiting_now),
+            self.checking_line.update(checking),
+            self.reader_line.update(reading),
+            self.finder_line.update(searching),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        crate::ui::redraw_at(at, &mut self.line_timer, cx);
         self.frame = Some(crate::csd::content_bounds(window));
         // The update's progress stays on screen while Nimbra is the app in use. Asked of the
         // app, not of its key window: opening or clicking the card itself moves the key

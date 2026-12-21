@@ -43,6 +43,8 @@ pub(super) struct MessageWindow {
     /// The line under the toolbar while the thread or its emails load, as in the main
     /// window (`ui::LoadingLine`).
     loading_line: crate::ui::LoadingLine,
+    /// When the loading line next changes on its own (`ui::redraw_at`).
+    line_timer: Option<(std::time::Instant, gpui::Task<()>)>,
     /// When it opened, still unseen: it shows once its emails are drawn, or after
     /// `REVEAL_WITHIN` at most (`reveal`).
     unseen_since: Option<std::time::Instant>,
@@ -106,6 +108,7 @@ impl MessageWindow {
             scrolled: Default::default(),
             to_latest: Default::default(),
             loading_line: Default::default(),
+            line_timer: None,
             unseen_since: Some(std::time::Instant::now()),
             asked: false,
             snooze_anchor: Default::default(),
@@ -620,9 +623,8 @@ impl Render for MessageWindow {
                     .filter_map(|key| self.mail_views.slot(key))
                     .any(|slot| slot.waiting()));
         self.reveal(loading && m.loaded, window, cx);
-        if self.loading_line.update(loading) {
-            window.request_animation_frame();
-        }
+        let at = self.loading_line.update(loading);
+        crate::ui::redraw_at(at, &mut self.line_timer, cx);
         let width = from_screen(crate::csd::content_size(window).width);
 
         // As the main window's toolbar (`reading.rs`): the actions as words, then icons.
