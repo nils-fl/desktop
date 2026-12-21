@@ -1038,6 +1038,7 @@ impl Nimbra {
         self.save_settings(cx);
         self.connection = None;
         self.store = None;
+        self.inbox_rows_saved = None;
         self.status = Status::Loading;
         self.checks.forget();
         // A question that is still up for the account left is not this one's.
@@ -1792,6 +1793,9 @@ impl Nimbra {
     /// `accounts::clear_kept_mail` does).
     fn clear_kept_of(&mut self, account: &str) {
         self.left_views.remove(account);
+        if account == self.account_id {
+            self.inbox_rows_saved = None;
+        }
         if let Some(store) = self.store_of(account) {
             clear_store(&store);
         }
@@ -2022,6 +2026,7 @@ impl Nimbra {
         self.reset_apple_contacts(cx);
         self.connection = None;
         self.store = None;
+        self.inbox_rows_saved = None;
         // An answer still on its way must not bring the removed mail back.
         self.checks.forget();
         self.offline = false;

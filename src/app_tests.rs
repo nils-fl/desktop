@@ -3957,3 +3957,75 @@ fn a_long_address_in_to_never_runs_under_reply_and_cc_bcc() {
         switch.left()
     );
 }
+
+#[test]
+fn an_inbox_saved_unchanged_is_not_written_again() {
+    let now = chrono::Utc::now().timestamp_millis();
+    let fake = Fake::new("me@example.com");
+    fake.add(Fake::thread("t1", &["INBOX"], now - 60_000));
+    fake.add(Fake::thread("t2", &["INBOX"], now - 120_000));
+    let mut app = gpui::TestAppContext::single();
+    let (_one, _ids, nimbra, cx) = launched_with(&mut app, std::slice::from_ref(&fake));
+    cx.run_until_parked();
+    let (store, record) = nimbra.read_with(cx, |n, _| {
+        assert_eq!(n.mailbox, View::Inbox);
+        (
+            n.store.clone().expect("its store"),
+            n.record_for(View::Inbox),
+        )
+    });
+    let saved = || {
+        store
+            .load::<Vec<nimbra_core::listing::Row>>(&record)
+            .is_some()
+    };
+    nimbra.update(cx, |n, cx| n.persist(cx));
+    assert!(saved());
+    // Gone from the disk behind its back: a save of the same rows does not write them,
+    // nor does a check that found nothing new.
+    store.remove(&record);
+    nimbra.update(cx, |n, cx| n.persist(cx));
+    nimbra.update(cx, |n, cx| n.refresh(cx));
+    cx.run_until_parked();
+    assert!(!saved(), "nothing changed: not written again");
+    // New mail: written.
+    fake.add(Fake::thread("t3", &["INBOX"], now));
+    fake.changes.lock().unwrap().threads = vec!["t3".to_string()];
+    nimbra.update(cx, |n, cx| n.refresh(cx));
+    cx.run_until_parked();
+    assert!(saved(), "a row came: saved");
+    // Written elsewhere (`refresh_inboxes_saved`), or cleared: saved again next time.
+    store.remove(&record);
+    nimbra.update(cx, |n, cx| {
+        n.inbox_rows_saved = None;
+        n.persist(cx)
+    });
+    assert!(saved());
+}
+
+#[test]
+fn an_inbox_print_tells_its_record_and_what_its_rows_show() {
+    use super::mailbox::rows_print;
+    // Empty both ways, but another record (conversations turned off): saved to it.
+    assert_ne!(
+        rows_print("inbox", std::iter::empty()),
+        rows_print("messages-inbox", std::iter::empty())
+    );
+    let row = nimbra_core::listing::Row {
+        id: Some("t".into()),
+        loaded: true,
+        ..Default::default()
+    };
+    let print = |row: &nimbra_core::listing::Row| rows_print("inbox", std::iter::once(row));
+    let before = print(&row);
+    // What comes later than the first save: the sender's brand and who the row names.
+    let mut vouched = row.clone();
+    vouched.brand_domain = Some("example.com".into());
+    assert_ne!(print(&vouched), before);
+    let mut cast = row.clone();
+    cast.cast.senders.push(nimbra_core::mail::Person {
+        name: "A".into(),
+        address: "a@example.com".into(),
+    });
+    assert_ne!(print(&cast), before);
+}

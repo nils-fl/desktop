@@ -176,6 +176,10 @@ impl Nimbra {
                 // It was listed whole: a page kept from before is none any more.
                 self.next_pages.remove(&View::Inbox);
             }
+            if account == self.account_id {
+                // Written here: `persist` saves it again next time.
+                self.inbox_rows_saved = None;
+            }
             self.inboxes_saved_empty.insert(account, empty);
             store.save_soon(&inbox_record, stored(&rows));
         }
@@ -1203,6 +1207,7 @@ impl Nimbra {
             self.mail_views.set_first_look(first);
         }
         self.store = Some(store);
+        self.inbox_rows_saved = None;
         // The counts last known, until the first check: the sidebar, the account's row and
         // the badge show them from launch.
         if let Some(kept) = tally {
@@ -1397,15 +1402,32 @@ impl Nimbra {
         }
         // Keep the store small: the newest threads of a mailbox, and the full text of the
         // newest of those (`listing::kept`).
-        let rows = listing::kept(
+        let listed = || {
             self.mails
                 .iter()
                 .zip(&self.done)
                 .filter(|(_, done)| !**done)
                 .filter(|(mail, _)| !mail.id.as_deref().is_some_and(super::composer::made_up))
-                .map(|(mail, _)| &mail.row),
-        );
-        if self.mailbox == View::Inbox {
+                .map(|(mail, _)| &mail.row)
+        };
+        // The Inbox is saved on every check, with the text of its newest threads: not
+        // again when none of its rows changed since it was (`rows_print`).
+        let record = self.record_for(self.mailbox);
+        let inbox_print = (self.mailbox == View::Inbox)
+            .then(|| (Arc::as_ptr(&store) as usize, rows_print(&record, listed())));
+        // Saved again now and then all the same: a write that failed (its error is only
+        // logged) is made again, and never left behind the sync point saved with it.
+        let unchanged = inbox_print.is_some_and(|print| {
+            self.inbox_rows_saved.is_some_and(|(at, saved, when)| {
+                (at, saved) == print && when.elapsed() < ROWS_SAVED_FOR
+            })
+        });
+        let rows = if unchanged {
+            Vec::new()
+        } else {
+            listing::kept(listed())
+        };
+        if self.mailbox == View::Inbox && !unchanged {
             self.inbox_saved_empty = rows.is_empty();
             self.inboxes_saved_empty
                 .insert(self.account_id.clone(), rows.is_empty());
@@ -1422,8 +1444,10 @@ impl Nimbra {
         // first: a sync point ahead of its list would miss what changed. A mailbox the kept
         // mail has needs no record of its own (it is read from there), but for the Inbox,
         // whose record says at launch, before any store opens, whether it is empty.
-        if !self.lists_kept(self.mailbox) || self.mailbox == View::Inbox {
-            store.save_soon(&self.record_for(self.mailbox), rows);
+        if (!self.lists_kept(self.mailbox) || self.mailbox == View::Inbox) && !unchanged {
+            store.save_soon(&record, rows);
+            self.inbox_rows_saved =
+                inbox_print.map(|(at, print)| (at, print, std::time::Instant::now()));
         }
         store.save_soon("meta", saved);
     }
@@ -3251,6 +3275,7 @@ impl Nimbra {
             if let Some(store) = &self.store {
                 store.clear_soon();
             }
+            self.inbox_rows_saved = None;
             if let Some(db) = self.db_of(&self.account_id) {
                 db.clear_soon();
             }
@@ -6173,4 +6198,61 @@ mod records_answered_tests {
         let parts = vec![("a".to_string(), Ok((vec![mail("a1")], None, 0)))];
         assert!(records_answered([source("a", true)], &parts).is_empty());
     }
+}
+
+/// How long `persist` leaves the Inbox's rows unsaved while none of them changes.
+const ROWS_SAVED_FOR: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// A print of a mailbox's record and its rows as `persist` keeps them (`listing::kept`):
+/// every field a row is saved with, and which of its messages it holds (their place in
+/// memory, shared by its copies and kept by `listing::merge` while they are the same:
+/// `listing::Shared`), with what is changed in place in them (`Earlier::expanded`). Two
+/// prints alike: nothing to save again.
+pub(super) fn rows_print<'a>(record: &str, rows: impl Iterator<Item = &'a listing::Row>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    record.hash(&mut hasher);
+    for row in rows.take(listing::KEEP_THREADS) {
+        (&row.id, &row.message, &row.latest_message_id, &row.subject).hash(&mut hasher);
+        (
+            &row.snippet,
+            &row.sender,
+            &row.sender_address,
+            &row.brand_domain,
+        )
+            .hash(&mut hasher);
+        (row.authenticity, row.timestamp_ms, row.unread, row.starred).hash(&mut hasher);
+        (
+            &row.labels,
+            &row.message_labels,
+            &row.thread,
+            row.message_count,
+        )
+            .hash(&mut hasher);
+        (row.has_attachments, row.has_invite, &row.participants).hash(&mut hasher);
+        (
+            &row.account,
+            row.listed_in,
+            &row.header.message_id,
+            row.loaded,
+        )
+            .hash(&mut hasher);
+        (&row.latest_sender, &row.latest_snippet).hash(&mut hasher);
+        for person in row.cast.senders.iter().chain(&row.cast.recipients) {
+            (&person.name, &person.address).hash(&mut hasher);
+        }
+        row.cast.senders.len().hash(&mut hasher);
+        // A row without its messages holds empty ones, made anew each time it is read.
+        // The header, reply and HTML come with the messages (`listing::merge` and
+        // `Row::fill` set them together): the HTML's length is enough, and the copy of it
+        // a merge makes counts as the same.
+        if row.loaded {
+            (row.body.as_ptr(), row.earlier.as_ptr(), row.aside.as_ptr()).hash(&mut hasher);
+            for earlier in row.earlier.iter().chain(row.aside.iter()) {
+                earlier.expanded.hash(&mut hasher);
+            }
+            row.html.as_ref().map(String::len).hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }

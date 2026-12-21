@@ -870,6 +870,11 @@ pub struct Nimbra {
     /// The Inbox kept on this Mac is empty. Until the store is open this goes by the saved
     /// file's size, which is enough to open on Inbox Zero instead of the skeleton.
     inbox_saved_empty: bool,
+    /// The Inbox's rows as last saved to the shown account's store (`persist`): its store,
+    /// a print of the record and its rows (`mailbox::rows_print`), and when. A check that
+    /// changed none of them does not write them again, for `ROWS_SAVED_FOR`. Dropped when
+    /// the record is written or cleared elsewhere, or the store is let go.
+    inbox_rows_saved: Option<(usize, u64, std::time::Instant)>,
     /// The last All inboxes listing had every account's whole Inbox: each was reached and
     /// none had a second page. Only then does empty mean Inbox Zero there.
     all_inboxes_whole: bool,
@@ -2112,6 +2117,7 @@ impl Nimbra {
             .clamp(LIST_MIN, LIST_MAX);
         let mut this = Self {
             inbox_saved_empty: false,
+            inbox_rows_saved: None,
             all_inboxes_whole: false,
             all_inboxes_saved_empty: false,
             all_inboxes_reached: false,
@@ -4006,6 +4012,7 @@ impl Nimbra {
             // sign-in checks) opens it where it was. Only signing out or removing the
             // account deletes it.
             self.store = None;
+            self.inbox_rows_saved = None;
             self.checks.forget();
             self.offline = false;
             self.stop_retrying();
