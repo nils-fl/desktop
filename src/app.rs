@@ -955,6 +955,8 @@ pub struct Nimbra {
     dbs: HashMap<String, Arc<nimbra_core::mailstore::MailStore>>,
     /// The background fill of each account's older mail, while it runs.
     fills: HashMap<String, nimbra_core::mailstore::Backfill>,
+    /// The accounts whose fill is being started in the background (`tend_fills`).
+    fills_starting: HashSet<String>,
     /// A mailbox was checked from the kept mail this session: the fills may start.
     fill_ready: bool,
     /// The sidebar and Settings are redrawn now and then while a fill is under way
@@ -2121,6 +2123,7 @@ impl Nimbra {
             other_stores: HashMap::new(),
             dbs: HashMap::new(),
             fills: HashMap::new(),
+            fills_starting: HashSet::new(),
             fill_ready: false,
             watching_fills: false,
             bars: HashMap::new(),

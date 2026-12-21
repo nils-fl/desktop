@@ -597,10 +597,10 @@ impl Nimbra {
             } else {
                 Pace::default()
             };
-            let fill = self
-                .fills
-                .entry(account)
-                .or_insert_with(|| start(client, db, pace));
+            let Some(fill) = self.fills.get(&account) else {
+                self.start_fill(account, start, client, db, pace, cx);
+                continue;
+            };
             if busy || cooling {
                 fill.pause();
             } else {
@@ -608,6 +608,45 @@ impl Nimbra {
             }
         }
         self.watch_fills(cx);
+    }
+
+    /// Starts an account's fill in the background: starting reads how far it is from the
+    /// store, which waits for the writes queued before it (at launch, the first sync's),
+    /// so the window never does. Once started it is tended as the others, unless the
+    /// account's store was closed or opened again meanwhile.
+    fn start_fill(
+        &mut self,
+        account: String,
+        start: fn(Arc<mail::Client>, Arc<MailStore>, Pace) -> Backfill,
+        client: Arc<mail::Client>,
+        db: Arc<MailStore>,
+        pace: Pace,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.fills_starting.insert(account.clone()) {
+            return;
+        }
+        let opened = db.clone();
+        let started = cx
+            .background_executor()
+            .spawn(async move { start(client, db, pace) });
+        cx.spawn(async move |this, cx| {
+            let fill = started.await;
+            // A fill not wanted any more is dropped here, which stops it.
+            this.update(cx, |this, cx| {
+                this.fills_starting.remove(&account);
+                let same = this
+                    .dbs
+                    .get(&account)
+                    .is_some_and(|db| Arc::ptr_eq(db, &opened));
+                if same && !this.fills.contains_key(&account) {
+                    this.fills.insert(account, fill);
+                    this.tend_fills(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// `tend_fills`, once lists of messages were just kept for `accounts` (`refills`: the

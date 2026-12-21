@@ -3957,3 +3957,32 @@ fn a_long_address_in_to_never_runs_under_reply_and_cc_bcc() {
         switch.left()
     );
 }
+
+#[test]
+fn a_fill_is_started_off_the_window_and_tended_once_it_runs() {
+    let now = chrono::Utc::now().timestamp_millis();
+    let fake = Fake::new("me@example.com");
+    fake.add(Fake::thread("t1", &["INBOX"], now - 60_000));
+    let mut app = gpui::TestAppContext::single();
+    let (_one, _ids, nimbra, cx) = launched_with(&mut app, std::slice::from_ref(&fake));
+    cx.run_until_parked();
+    nimbra.update(cx, |n, cx| {
+        let account = n.account_id.clone();
+        assert!(n.fill_ready, "a mailbox was checked from the kept mail");
+        assert!(n.fills.contains_key(&account), "started at launch");
+        // Let go (as `refill` does), and tended again: started in the background, once.
+        n.fills.remove(&account);
+        n.tend_fills(cx);
+        n.tend_fills(cx);
+        assert!(
+            !n.fills.contains_key(&account),
+            "not on the window's thread"
+        );
+        assert!(n.fills_starting.contains(&account));
+    });
+    cx.run_until_parked();
+    nimbra.update(cx, |n, _| {
+        assert!(n.fills.contains_key(&n.account_id), "taken in once started");
+        assert!(n.fills_starting.is_empty());
+    });
+}
