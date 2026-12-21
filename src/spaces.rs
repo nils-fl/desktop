@@ -104,6 +104,13 @@ pub(super) struct SpaceLists {
     pub(super) all_inboxes_whole: bool,
 }
 
+/// Whether `account`'s mail belongs in every account's mailboxes on screen: it is in the
+/// Space shown (every account is, without Spaces). Another Space's accounts stay connected
+/// and checked, but their mail never shows in this one's lists.
+pub(super) fn in_shown_space(settings: &crate::settings::Settings, account: &str) -> bool {
+    settings.space_of(account) == settings.active_space_id()
+}
+
 /// Where a sample Space was left while another is shown: its account and mailbox. What
 /// was cleared stays with the rows, each its own account's (`data::sample_accounts`).
 pub(super) struct SampleSpace {

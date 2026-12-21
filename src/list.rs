@@ -1844,7 +1844,8 @@ impl Nimbra {
             self.space_revealed.set(start.is_some());
             let top = lead + slot_top(slots, k, row_h);
             let scroll = -from_screen(self.list_scroll.offset().y);
-            if let Some(to) = reveal_scroll(top, top + row_h, scroll, view_h) {
+            let clear = reveal_clear(slots, k);
+            if let Some(to) = reveal_scroll(top, top + row_h, scroll, view_h, clear) {
                 self.list_scroll
                     .set_offset(gpui::point(px(0.), to_screen(-to)));
             }
@@ -1881,9 +1882,12 @@ impl Nimbra {
         // The group scrolled past stays pinned at the top until the next heading pushes it
         // out of view.
         let pinned = pinned_header(slots, scroll, row_h).map(|(age, top, past)| {
-            // The fade comes in over the first rows scrolled past the heading, not all at once.
+            // The fade comes in over the first rows scrolled past the heading, not all at once,
+            // and only over a row the heading cuts: one that starts right under it, as the
+            // first row does at the top (`reveal_clear`), is shown whole, with no fade.
+            let cut = cut_under(slots, scroll + top + HEADER_H, row_h);
             let fade = Hsla {
-                a: t.surface.a * (past / (PINNED_FADE / 2.)).clamp(0., 1.),
+                a: t.surface.a * (past.min(cut) / (PINNED_FADE / 2.)).clamp(0., 1.),
                 ..t.surface
             };
             div()
@@ -3390,13 +3394,55 @@ pub(super) fn anchor_slot(
     first
 }
 
+/// The space a row brought into view at the bottom keeps from the list's edge, as much as
+/// the rows have under the last one: the search panel and the settings search leave a gap
+/// the same way.
+const REVEAL_GAP: f32 = 10.;
+
+/// The space to keep above entry `k`'s row when it is brought into view at the top, so it
+/// sits where the first row does with the list at the top: under the heading pinned over
+/// the rows (`pinned_header`), or under its own heading, which comes with it, or flush where
+/// no heading is.
+fn reveal_clear(slots: &[Slot], k: usize) -> f32 {
+    let heading = slots[..k]
+        .iter()
+        .rposition(|s| matches!(s, Slot::Header(_) | Slot::Section(_)));
+    match heading {
+        Some(j) if j + 1 == k || matches!(slots[j], Slot::Header(_)) => HEADER_H + SLOT_GAP,
+        _ => 0.,
+    }
+}
+
+/// How far the line `line` (from the top of the first entry) is into the entry it crosses,
+/// counting the gap above that entry as its own, or how far it is from that entry's end
+/// when that is nearer: 0 on the line between two entries. The pinned heading fades the
+/// rows under it by this much.
+fn cut_under(slots: &[Slot], line: f32, row_h: f32) -> f32 {
+    let mut top = 0.;
+    for slot in slots {
+        let bottom = top + slot.height(row_h);
+        if line < bottom {
+            return (line - (top - SLOT_GAP)).min(bottom - line).max(0.);
+        }
+        top = bottom + SLOT_GAP;
+    }
+    0.
+}
+
 /// The scroll position that brings `top..bottom` into a view `height` tall, scrolled to
-/// `scroll`: the least move, or none when it is in view already.
-pub(super) fn reveal_scroll(top: f32, bottom: f32, scroll: f32, height: f32) -> Option<f32> {
-    if top < scroll {
-        Some(top)
-    } else if bottom > scroll + height {
-        Some(bottom - height)
+/// `scroll`, with `clear` kept above it (`reveal_clear`) and `REVEAL_GAP` below: the
+/// least move, or none when it is in view already. Never above the list's top.
+pub(super) fn reveal_scroll(
+    top: f32,
+    bottom: f32,
+    scroll: f32,
+    height: f32,
+    clear: f32,
+) -> Option<f32> {
+    if top - clear < scroll {
+        Some((top - clear).max(0.))
+    } else if bottom + REVEAL_GAP > scroll + height {
+        Some(bottom + REVEAL_GAP - height)
     } else {
         None
     }
@@ -4190,9 +4236,48 @@ mod tests {
 
     #[test]
     fn revealing_moves_the_least_or_not_at_all() {
-        assert_eq!(reveal_scroll(100., 167., 0., 800.), None);
-        assert_eq!(reveal_scroll(900., 967., 0., 800.), Some(167.));
-        assert_eq!(reveal_scroll(50., 117., 400., 800.), Some(50.));
+        assert_eq!(reveal_scroll(100., 167., 0., 800., 10.), None);
+        assert_eq!(reveal_scroll(900., 967., 0., 800., 10.), Some(177.));
+        assert_eq!(reveal_scroll(50., 117., 400., 800., 10.), Some(40.));
+        // Never above the top.
+        assert_eq!(reveal_scroll(4., 71., 100., 800., 10.), Some(0.));
+    }
+
+    #[test]
+    fn a_revealed_row_sits_where_the_first_row_does() {
+        let row_h = 67.;
+        let slots = [
+            Slot::Header(Age::Today),
+            Slot::Row(0),
+            Slot::Row(1),
+            Slot::Header(Age::Yesterday),
+            Slot::Row(2),
+        ];
+        // The first row under a heading brings the heading into view with it.
+        assert_eq!(reveal_clear(&slots, 1), HEADER_H + SLOT_GAP);
+        assert_eq!(reveal_clear(&slots, 4), HEADER_H + SLOT_GAP);
+        // A later one sits under the pinned heading as the first sits under its own.
+        assert_eq!(reveal_clear(&slots, 2), HEADER_H + SLOT_GAP);
+        // Without headings, flush, as the first row starts.
+        assert_eq!(reveal_clear(&[Slot::Row(0), Slot::Row(1)], 1), 0.);
+        // Going up to row 1 from below: it ends under the pinned Today, not behind it, and
+        // the heading cuts nothing there, so nothing fades over it.
+        let top = slot_top(&slots, 2, row_h);
+        let to = reveal_scroll(top, top + row_h, top + 5., 800., reveal_clear(&slots, 2));
+        assert_eq!(to, Some(top - HEADER_H - SLOT_GAP));
+        assert_eq!(cut_under(&slots, to.unwrap() + HEADER_H, row_h), 0.);
+    }
+
+    #[test]
+    fn the_pinned_heading_fades_only_a_row_it_cuts() {
+        let row_h = 67.;
+        let slots = [Slot::Header(Age::Today), Slot::Row(0), Slot::Row(1)];
+        let first = slot_top(&slots, 1, row_h);
+        // On the line between two entries: nothing cut.
+        assert_eq!(cut_under(&slots, first - SLOT_GAP, row_h), 0.);
+        // Into the row, then out of it towards its end.
+        assert_eq!(cut_under(&slots, first + 10., row_h), 10. + SLOT_GAP);
+        assert_eq!(cut_under(&slots, first + row_h - 3., row_h), 3.);
     }
 
     #[test]
