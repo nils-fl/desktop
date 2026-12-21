@@ -6025,9 +6025,16 @@ pub(super) type FoldHeights =
 /// (`mail_views::message_key`), with the text it was worked out from, so a message whose
 /// text changed is worked out again.
 #[derive(Default)]
-pub(super) struct TextCuts(std::cell::RefCell<HashMap<String, TextCut>>);
+pub(super) struct TextCuts(std::cell::RefCell<Cuts>);
 
-/// The most messages `TextCuts` keeps; past it, it starts over.
+#[derive(Default)]
+struct Cuts {
+    by_key: HashMap<String, TextCut>,
+    /// The keys in the order they came: past `TEXT_CUTS`, the first goes.
+    order: std::collections::VecDeque<String>,
+}
+
+/// The most messages `TextCuts` keeps.
 const TEXT_CUTS: usize = 256;
 
 struct TextCut {
@@ -6036,15 +6043,27 @@ struct TextCut {
     start: Option<Option<std::rc::Rc<[Block]>>>,
 }
 
-/// Which text a cut was worked out from: where its blocks are, how many, and how long
-/// their text is. A message's blocks are shared, not copied, while it stays the same.
+/// Which text a cut was worked out from: a hash of what the cuts read of each block, its
+/// kind, its depth in quoted text and its text. Of the text itself, not where it is in
+/// memory: other blocks could later be where these were. Hashing it is far less than
+/// working the cuts out again (about 90 µs for 200 KB of text).
 #[derive(Clone, Copy, PartialEq)]
-struct TextOf(usize, usize, usize);
+struct TextOf(u64);
 
 impl TextOf {
     fn of(blocks: &[Block]) -> Self {
-        let length = blocks.iter().map(|block| block.text.len()).sum();
-        TextOf(blocks.as_ptr() as usize, blocks.len(), length)
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for block in blocks {
+            (
+                std::mem::discriminant(&block.kind),
+                block.quote,
+                &block.text,
+            )
+                .hash(&mut hasher);
+        }
+        blocks.len().hash(&mut hasher);
+        TextOf(hasher.finish())
     }
 }
 
@@ -6052,10 +6071,16 @@ impl TextCuts {
     fn with<R>(&self, key: &str, blocks: &[Block], f: impl FnOnce(&mut TextCut) -> R) -> R {
         let of = TextOf::of(blocks);
         let mut cuts = self.0.borrow_mut();
-        if cuts.len() >= TEXT_CUTS && !cuts.contains_key(key) {
-            cuts.clear();
+        let cuts = &mut *cuts;
+        if !cuts.by_key.contains_key(key) {
+            if cuts.order.len() >= TEXT_CUTS
+                && let Some(first) = cuts.order.pop_front()
+            {
+                cuts.by_key.remove(&first);
+            }
+            cuts.order.push_back(key.to_string());
         }
-        let cut = cuts.entry(key.to_string()).or_insert(TextCut {
+        let cut = cuts.by_key.entry(key.to_string()).or_insert(TextCut {
             of,
             history: None,
             start: None,
@@ -7195,6 +7220,30 @@ mod tests {
         let plain = rich::from_text(vec!["Sounds good.".into()]);
         assert_eq!(cuts.history("m2", &plain), None);
         assert!(cuts.start("m1", &plain).is_none());
+        // Changed in place, as other blocks could later lie where these were: the same
+        // place, count and length, other text.
+        let mut edited = reply.clone();
+        let was = cuts.history("m3", &edited);
+        edited[1].text = "x".repeat(edited[1].text.len());
+        let now = crate::quoted::history_block(&edited);
+        assert_ne!(now, was);
+        assert_eq!(cuts.history("m3", &edited), now);
+    }
+
+    #[test]
+    fn past_its_most_text_cuts_lets_the_first_message_go_not_all() {
+        let cuts = TextCuts::default();
+        let long = rich::from_text(vec!["l".repeat(SHOWN_CHARS + 10)]);
+        let first = cuts.start("m0", &long).unwrap();
+        let kept = cuts.start("m1", &long).unwrap();
+        for i in 2..=TEXT_CUTS {
+            cuts.start(&format!("m{i}"), &long);
+        }
+        let again = |key: &str, was: &std::rc::Rc<[Block]>| {
+            std::rc::Rc::ptr_eq(&cuts.start(key, &long).unwrap(), was)
+        };
+        assert!(again("m1", &kept), "the others stay");
+        assert!(!again("m0", &first), "the first went");
     }
 
     #[test]
