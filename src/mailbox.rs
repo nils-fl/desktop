@@ -1402,31 +1402,27 @@ impl Nimbra {
         }
         // Keep the store small: the newest threads of a mailbox, and the full text of the
         // newest of those (`listing::kept`).
-        let listed = || {
+        let rows = listing::kept(
             self.mails
                 .iter()
                 .zip(&self.done)
                 .filter(|(_, done)| !**done)
                 .filter(|(mail, _)| !mail.id.as_deref().is_some_and(super::composer::made_up))
-                .map(|(mail, _)| &mail.row)
-        };
+                .map(|(mail, _)| &mail.row),
+        );
         // The Inbox is saved on every check, with the text of its newest threads: not
         // again when none of its rows changed since it was (`rows_print`).
         let record = self.record_for(self.mailbox);
-        let inbox_print = (self.mailbox == View::Inbox)
-            .then(|| (Arc::as_ptr(&store) as usize, rows_print(&record, listed())));
+        let inbox_print = (self.mailbox == View::Inbox).then(|| rows_print(&record, &rows));
         // Saved again now and then all the same: a write that failed (its error is only
         // logged) is made again, and never left behind the sync point saved with it.
-        let unchanged = inbox_print.is_some_and(|print| {
-            self.inbox_rows_saved.is_some_and(|(at, saved, when)| {
-                (at, saved) == print && when.elapsed() < ROWS_SAVED_FOR
+        let unchanged = inbox_print.as_ref().is_some_and(|print| {
+            self.inbox_rows_saved.as_ref().is_some_and(|saved| {
+                std::sync::Weak::as_ptr(&saved.store) == Arc::as_ptr(&store)
+                    && saved.print.hash == print.hash
+                    && saved.when.elapsed() < ROWS_SAVED_FOR
             })
         });
-        let rows = if unchanged {
-            Vec::new()
-        } else {
-            listing::kept(listed())
-        };
         if self.mailbox == View::Inbox && !unchanged {
             self.inbox_saved_empty = rows.is_empty();
             self.inboxes_saved_empty
@@ -1445,9 +1441,12 @@ impl Nimbra {
         // mail has needs no record of its own (it is read from there), but for the Inbox,
         // whose record says at launch, before any store opens, whether it is empty.
         if (!self.lists_kept(self.mailbox) || self.mailbox == View::Inbox) && !unchanged {
+            self.inbox_rows_saved = inbox_print.map(|print| RowsSaved {
+                store: Arc::downgrade(&store),
+                print,
+                when: std::time::Instant::now(),
+            });
             store.save_soon(&record, rows);
-            self.inbox_rows_saved =
-                inbox_print.map(|(at, print)| (at, print, std::time::Instant::now()));
         }
         store.save_soon("meta", saved);
     }
@@ -6203,56 +6202,123 @@ mod records_answered_tests {
 /// How long `persist` leaves the Inbox's rows unsaved while none of them changes.
 const ROWS_SAVED_FOR: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// A print of a mailbox's record and its rows as `persist` keeps them (`listing::kept`):
-/// every field a row is saved with, and which of its messages it holds (their place in
-/// memory, shared by its copies and kept by `listing::merge` while they are the same:
-/// `listing::Shared`), with what is changed in place in them (`Earlier::expanded`). Two
-/// prints alike: nothing to save again.
-pub(super) fn rows_print<'a>(record: &str, rows: impl Iterator<Item = &'a listing::Row>) -> u64 {
+/// The Inbox's rows as last saved to the shown account's store (`persist`).
+pub(super) struct RowsSaved {
+    /// The store they were saved to. Weak, so it is not kept open, but no other store can
+    /// be where it was while this is kept.
+    store: std::sync::Weak<crate::store::Store>,
+    print: RowsPrint,
+    when: std::time::Instant,
+}
+
+/// A print of a mailbox's record and its rows as they are saved (`rows_print`).
+pub(super) struct RowsPrint {
+    pub(super) hash: u64,
+    /// The messages the rows hold, told apart by where they are: kept with the print, so
+    /// none can be let go and other messages come where they were, nor be changed in place
+    /// (`listing::Shared` copies what is shared before it changes it).
+    _messages: Vec<listing::Shared<Vec<listing::Earlier>>>,
+    _bodies: Vec<listing::Shared<Vec<nimbra_core::rich::Block>>>,
+}
+
+/// A print of a mailbox's record and its rows as `persist` saves them (`listing::kept`):
+/// every field a row is saved with, and which messages it holds (where they are, shared by
+/// its copies and kept by `listing::merge` while they are the same). Two prints alike:
+/// nothing to save again.
+pub(super) fn rows_print(record: &str, rows: &[listing::Row]) -> RowsPrint {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut print_messages = Vec::new();
+    let mut print_bodies = Vec::new();
     record.hash(&mut hasher);
-    for row in rows.take(listing::KEEP_THREADS) {
-        (&row.id, &row.message, &row.latest_message_id, &row.subject).hash(&mut hasher);
-        (
-            &row.snippet,
-            &row.sender,
-            &row.sender_address,
-            &row.brand_domain,
-        )
-            .hash(&mut hasher);
-        (row.authenticity, row.timestamp_ms, row.unread, row.starred).hash(&mut hasher);
-        (
-            &row.labels,
-            &row.message_labels,
-            &row.thread,
-            row.message_count,
-        )
-            .hash(&mut hasher);
-        (row.has_attachments, row.has_invite, &row.participants).hash(&mut hasher);
-        (
-            &row.account,
-            row.listed_in,
-            &row.header.message_id,
-            row.loaded,
-        )
-            .hash(&mut hasher);
-        (&row.latest_sender, &row.latest_snippet).hash(&mut hasher);
-        for person in row.cast.senders.iter().chain(&row.cast.recipients) {
-            (&person.name, &person.address).hash(&mut hasher);
-        }
-        row.cast.senders.len().hash(&mut hasher);
-        // A row without its messages holds empty ones, made anew each time it is read.
-        // The header, reply and HTML come with the messages (`listing::merge` and
-        // `Row::fill` set them together): the HTML's length is enough, and the copy of it
-        // a merge makes counts as the same.
-        if row.loaded {
-            (row.body.as_ptr(), row.earlier.as_ptr(), row.aside.as_ptr()).hash(&mut hasher);
-            for earlier in row.earlier.iter().chain(row.aside.iter()) {
-                earlier.expanded.hash(&mut hasher);
+    for row in rows {
+        // Every field by name, none left to `..`: a field `Row` gains does not build here until
+        // it is hashed below, or said to need no hashing.
+        let listing::Row {
+            id,
+            message,
+            latest_message_id,
+            sender,
+            sender_address,
+            brand_domain,
+            authenticity,
+            has_attachments,
+            has_invite,
+            subject,
+            snippet,
+            thread,
+            unread,
+            starred,
+            participants,
+            cast,
+            earlier,
+            body,
+            loaded,
+            reply,
+            reply_all,
+            html,
+            timestamp_ms,
+            header,
+            labels,
+            account,
+            listed_in,
+            aside,
+            // Never saved (`#[serde(skip)]`).
+            showing_aside: _,
+            message_labels,
+            message_count,
+            latest_sender,
+            latest_snippet,
+        } = row;
+        (id, message, latest_message_id, subject).hash(&mut hasher);
+        (snippet, sender, sender_address, brand_domain).hash(&mut hasher);
+        (authenticity, timestamp_ms, unread, starred).hash(&mut hasher);
+        (labels, message_labels, thread, message_count).hash(&mut hasher);
+        (has_attachments, has_invite, participants).hash(&mut hasher);
+        (account, listed_in, loaded, reply_all).hash(&mut hasher);
+        (latest_sender, latest_snippet, html).hash(&mut hasher);
+        // Those with no `Hash`, as they are saved.
+        hash_saved(&mut hasher, cast);
+        hash_saved(&mut hasher, header);
+        hash_saved(&mut hasher, reply);
+        // The messages by where they are; an empty list (a row without its messages
+        // holds empty ones, made anew each time) is the same as any other.
+        for messages in [earlier, aside] {
+            (!messages.is_empty())
+                .then_some(messages.as_ptr())
+                .hash(&mut hasher);
+            if !messages.is_empty() {
+                print_messages.push(messages.clone());
             }
-            row.html.as_ref().map(String::len).hash(&mut hasher);
+        }
+        (!body.is_empty())
+            .then_some(body.as_ptr())
+            .hash(&mut hasher);
+        if !body.is_empty() {
+            print_bodies.push(body.clone());
         }
     }
-    hasher.finish()
+    RowsPrint {
+        hash: hasher.finish(),
+        _messages: print_messages,
+        _bodies: print_bodies,
+    }
+}
+
+/// Hashes `value` as it is saved: its JSON, written into `hasher`.
+fn hash_saved<H: std::hash::Hasher>(hasher: &mut H, value: &impl serde::Serialize) {
+    struct Hashing<'a, H>(&'a mut H);
+    impl<H: std::hash::Hasher> std::io::Write for Hashing<'_, H> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.write(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    // A value that cannot be written as JSON is not saved either.
+    let _ = serde_json::to_writer(Hashing(&mut *hasher), value);
+    // Where it ends, so the next value's bytes are not taken for this one's.
+    hasher.write_u8(0xff);
 }

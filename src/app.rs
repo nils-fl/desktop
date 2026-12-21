@@ -874,7 +874,7 @@ pub struct Nimbra {
     /// a print of the record and its rows (`mailbox::rows_print`), and when. A check that
     /// changed none of them does not write them again, for `ROWS_SAVED_FOR`. Dropped when
     /// the record is written or cleared elsewhere, or the store is let go.
-    inbox_rows_saved: Option<(usize, u64, std::time::Instant)>,
+    inbox_rows_saved: Option<mailbox::RowsSaved>,
     /// The last All inboxes listing had every account's whole Inbox: each was reached and
     /// none had a second page. Only then does empty mean Inbox Zero there.
     all_inboxes_whole: bool,

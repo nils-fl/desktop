@@ -4006,18 +4006,27 @@ fn an_inbox_saved_unchanged_is_not_written_again() {
 #[test]
 fn an_inbox_print_tells_its_record_and_what_its_rows_show() {
     use super::mailbox::rows_print;
+    use nimbra_core::listing::{Earlier, Row, Shared};
+    let print = |row: &Row| rows_print("inbox", std::slice::from_ref(row)).hash;
     // Empty both ways, but another record (conversations turned off): saved to it.
     assert_ne!(
-        rows_print("inbox", std::iter::empty()),
-        rows_print("messages-inbox", std::iter::empty())
+        rows_print("inbox", &[]).hash,
+        rows_print("messages-inbox", &[]).hash
     );
-    let row = nimbra_core::listing::Row {
+    let text = |line: &str| Shared::from(crate::rich::from_text(vec![line.to_string()]));
+    let row = Row {
         id: Some("t".into()),
         loaded: true,
+        body: text("Lunch at noon?"),
+        html: Some("<p>Lunch at noon?</p>".into()),
+        earlier: Shared::from(vec![Earlier {
+            blocks: crate::rich::from_text(vec!["Hello".into()]),
+            ..Default::default()
+        }]),
         ..Default::default()
     };
-    let print = |row: &nimbra_core::listing::Row| rows_print("inbox", std::iter::once(row));
     let before = print(&row);
+    assert_eq!(print(&row.clone()), before, "a copy is the same");
     // What comes later than the first save: the sender's brand and who the row names.
     let mut vouched = row.clone();
     vouched.brand_domain = Some("example.com".into());
@@ -4028,4 +4037,26 @@ fn an_inbox_print_tells_its_record_and_what_its_rows_show() {
         address: "a@example.com".into(),
     });
     assert_ne!(print(&cast), before);
+    // Changed in place, to text of the same size: the header (a message moved to the Bin),
+    // the HTML, and a message opened.
+    let mut moved = row.clone();
+    moved.header.bin = Some(nimbra_core::mail::Bin::Trash);
+    assert_ne!(print(&moved), before);
+    let mut html = row.clone();
+    html.html = Some("<p>Lunch at one?!</p>".into());
+    assert_ne!(print(&html), before);
+    let held = rows_print("inbox", std::slice::from_ref(&row));
+    let mut opened = row.clone();
+    opened.earlier[0].expanded = true;
+    assert_ne!(print(&opened), held.hash);
+
+    // Read again as other text of the same size once the old text is let go: never taken
+    // for it, as a print keeps the text it was made from.
+    let mut read = row.clone();
+    let first = rows_print("inbox", std::slice::from_ref(&read));
+    let at = read.body.as_ptr();
+    drop(row);
+    read.body = text("Lunch at one?!");
+    assert_ne!(read.body.as_ptr(), at);
+    assert_ne!(print(&read), first.hash);
 }
