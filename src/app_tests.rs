@@ -2950,6 +2950,7 @@ fn trash_from_pending(nimbra: &mut Nimbra) -> Vec<Mail> {
         false,
         |_| false,
         |m| m.account.clone().unwrap_or_else(|| shown.clone()),
+        |_| true,
     );
     trash
 }

@@ -1272,3 +1272,30 @@ fn a_new_label_from_label_on_a_tag_account_is_a_tag_put_on_the_thread() {
     assert_eq!(asked_of(&fake, "w1"), ["relabel +[\"k776f726b\"] -[]"]);
     assert_eq!(rows(&nimbra, cx), ["w1"]);
 }
+
+#[test]
+fn picked_rows_share_what_they_drag_and_another_row_drags_itself() {
+    let fake = Fake::new("me@example.com");
+    let now = chrono::Utc::now().timestamp_millis();
+    for n in 0..4 {
+        fake.add(Fake::thread(&format!("t{n}"), &["INBOX"], now - n * 60_000));
+    }
+    let mut app = gpui::TestAppContext::single();
+    let (_one, _, nimbra, cx) = launched_with(&mut app, std::slice::from_ref(&fake));
+    nimbra.update(cx, |n, _| {
+        n.picked = [0, 1, 2].into_iter().collect();
+        let picked = n.picked_threads();
+        assert_eq!(picked.len(), 3);
+        let first = n.dragged_threads_with(0, false, Some(&picked)).unwrap();
+        let second = n.dragged_threads_with(2, false, Some(&picked)).unwrap();
+        assert!(
+            std::rc::Rc::ptr_eq(&first.threads, &second.threads),
+            "one list for all"
+        );
+        assert_eq!(first.threads, n.dragged_threads(0, false).unwrap().threads);
+        // A row not picked drags only itself.
+        let other = n.dragged_threads_with(3, false, Some(&picked)).unwrap();
+        assert_eq!(other.threads.len(), 1);
+        assert_eq!(other.threads[0], n.thread_key(&n.mails[3]));
+    });
+}

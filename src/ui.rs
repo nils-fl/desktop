@@ -932,6 +932,42 @@ pub struct LoadingLine {
     show_after: Option<std::time::Duration>,
 }
 
+/// Draws a view again at `at` (when a `LoadingLine` changes on its own), with one timer
+/// (`timer`, kept by the view): one already set for that moment or sooner stays, and no
+/// moment drops it. Instead of asking for a frame after frame until then, each of which
+/// draws the whole window.
+pub fn redraw_at<V: 'static>(
+    at: Option<std::time::Instant>,
+    timer: &mut Option<(std::time::Instant, gpui::Task<()>)>,
+    cx: &mut gpui::Context<V>,
+) {
+    let now = std::time::Instant::now();
+    let Some(at) = at else {
+        *timer = None;
+        return;
+    };
+    if timer
+        .as_ref()
+        .is_some_and(|(set, _)| *set <= at && *set > now)
+    {
+        return;
+    }
+    let task = cx.spawn(async move |this, cx| {
+        // Not before `at`, even when a timer wakes a little early: drawn sooner, the line
+        // would ask for the same moment, and this timer (spent) would stay set for it. The
+        // executor's clock is `Instant::now` in the app (tests move it on their own).
+        loop {
+            let wait = at.saturating_duration_since(cx.background_executor().now());
+            if wait.is_zero() {
+                break;
+            }
+            cx.background_executor().timer(wait).await;
+        }
+        this.update(cx, |_, cx| cx.notify()).ok();
+    });
+    *timer = Some((at, task));
+}
+
 /// How long a load runs before its line shows.
 const SHOW_AFTER: std::time::Duration = std::time::Duration::from_millis(150);
 /// How long a line that showed stays, however soon the load is over.
@@ -961,34 +997,36 @@ impl LoadingLine {
         self.shown.is_some()
     }
 
-    /// Called each frame with whether something is loading now. True while a frame is
-    /// wanted for the line to change (to show, or to stop showing) on its own. While the
+    /// Called each frame with whether something is loading now. Says when the view must
+    /// be drawn again for the line to change on its own (to show, or to stop showing):
+    /// one moment, for a timer (`redraw_at`), not a frame after frame until then. While the
     /// line shows, its animation asks for the frames.
-    pub fn update(&mut self, loading: bool) -> bool {
+    pub fn update(&mut self, loading: bool) -> Option<std::time::Instant> {
         let now = std::time::Instant::now();
         if loading {
             // Back before the line went: it goes on, the bar on the same pass.
             self.until = None;
             let since = *self.since.get_or_insert(now);
-            if self.shown.is_none() && since.elapsed() >= self.show_after.unwrap_or(SHOW_AFTER) {
+            let at = since + self.show_after.unwrap_or(SHOW_AFTER);
+            if self.shown.is_none() && now >= at {
                 self.shown = Some(now);
             }
-            return self.shown.is_none();
+            return self.shown.is_none().then_some(at);
         }
         self.since = None;
-        let Some(shown) = self.shown else {
-            return false;
-        };
+        let shown = self.shown?;
         let until = match self.until {
             Some(until) => until,
-            None if now.saturating_duration_since(shown) < SHOWN_FOR => return true,
+            None if now.saturating_duration_since(shown) < SHOWN_FOR => {
+                return Some(shown + SHOWN_FOR);
+            }
             None => *self.until.insert(Self::pass_end(shown, now)),
         };
         if now >= until {
             self.shown = None;
             self.until = None;
         }
-        false
+        None
     }
 
     /// When the pass the bar is on at `now` ends, with the bar wholly past the right edge.
@@ -1206,13 +1244,34 @@ mod loading_line_tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    #[gpui::test]
+    fn one_timer_draws_the_view_when_its_line_changes(cx: &mut gpui::TestAppContext) {
+        struct View;
+        let view = cx.new(|_| View);
+        let mut timer = None;
+        let now = Instant::now();
+        let (soon, later) = (now + Duration::from_secs(5), now + Duration::from_secs(9));
+        view.update(cx, |_, cx| {
+            redraw_at(Some(later), &mut timer, cx);
+            assert_eq!(timer.as_ref().map(|(at, _)| *at), Some(later));
+            // A sooner moment takes its place; a later one leaves the sooner one set.
+            redraw_at(Some(soon), &mut timer, cx);
+            redraw_at(Some(later), &mut timer, cx);
+            assert_eq!(timer.as_ref().map(|(at, _)| *at), Some(soon));
+            // Nothing due: no timer.
+            redraw_at(None, &mut timer, cx);
+            assert!(timer.is_none());
+        });
+    }
+
     #[test]
     fn a_load_over_at_once_never_shows_its_line() {
         let mut line = LoadingLine::default();
         // Loading, not shown yet: a frame is wanted for it to show later.
-        assert!(line.update(true));
+        let at = line.update(true).expect("to show later");
+        assert!(at > Instant::now() + SHOW_AFTER - Duration::from_millis(50));
         assert!(line.shown.is_none());
-        assert!(!line.update(false));
+        assert!(line.update(false).is_none());
         assert!(line.shown.is_none() && line.until.is_none());
     }
 
@@ -1222,10 +1281,10 @@ mod loading_line_tests {
             since: Some(Instant::now() - SHOW_AFTER),
             ..Default::default()
         };
-        assert!(!line.update(true));
-        assert!(line.shown.is_some());
-        // Done at once: it stays its moment.
-        assert!(line.update(false));
+        assert!(line.update(true).is_none());
+        let shown = line.shown.expect("shown");
+        // Done at once: it stays its moment, drawn again once it is over.
+        assert_eq!(line.update(false), Some(shown + SHOWN_FOR));
         assert!(line.until.is_none());
         // Past its moment: it stays until the pass it is on is over, not a moment less.
         let start = Instant::now() - SHOWN_FOR;
