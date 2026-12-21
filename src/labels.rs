@@ -972,8 +972,9 @@ impl Nimbra {
 
     /// Changes the labels kept for another account (its "meta" record) on its store's
     /// writer, as the record is there by then: reading it here first would wait on the
-    /// window's thread for any write of it still queued. An account with no record yet
-    /// keeps none.
+    /// window's thread for any write of it still queued. An account with no record yet, or
+    /// one that can't be read, is left with a `null` one, which every reader (`load` of a
+    /// `Meta`) takes for no record, as the account's next refresh does.
     pub(super) fn change_kept_labels(
         &self,
         account: &str,

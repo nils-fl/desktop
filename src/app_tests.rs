@@ -3981,12 +3981,39 @@ fn another_accounts_labels_change_in_its_store_without_reading_it_here() {
         name: "Trips".into(),
         ..travel
     };
-    nimbra.update(cx, |n, cx| n.relisted_elsewhere(&ids[1], vec![trips], cx));
+    nimbra.update(cx, |n, cx| {
+        n.relisted_elsewhere(&ids[1], vec![trips.clone()], cx)
+    });
     cx.run_until_parked();
     let store = crate::store::Store::open(&ids[1]).expect("its store");
     let meta: nimbra_core::listing::Meta = store.load("meta").expect("still kept");
     // Changed where it is kept: the rest of the record stays.
     assert_eq!(meta.account, "me@home.example");
+    let names: Vec<_> = meta.labels.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["Trips"]);
+
+    // A write of the record still queued: the writer waits for it, not the window, and the
+    // labels are changed in the record as that write leaves it. Read here first, the record
+    // would be read before that write (once the read gave up waiting) and the write lost.
+    let (held, release) = crate::store::Store::temp_held();
+    held.save_soon(
+        "meta",
+        nimbra_core::listing::Meta {
+            account: "queued@home.example".to_string(),
+            ..Default::default()
+        },
+    );
+    nimbra.update(cx, |n, cx| {
+        n.other_stores.insert(ids[1].clone(), held.clone());
+        n.relisted_elsewhere(&ids[1], vec![trips], cx);
+    });
+    release.send(()).expect("the writer held");
+    assert!(crate::store::flush_store(
+        &held,
+        std::time::Instant::now() + Duration::from_secs(5)
+    ));
+    let meta: nimbra_core::listing::Meta = held.load("meta").expect("kept");
+    assert_eq!(meta.account, "queued@home.example");
     let names: Vec<_> = meta.labels.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(names, ["Trips"]);
 }
