@@ -3736,7 +3736,7 @@ impl Nimbra {
     fn row_of(&self, key: &str, account: &str) -> Option<usize> {
         self.mails
             .iter()
-            .position(|m| message_window::key_of(m) == key && self.account_of(m) == account)
+            .position(|m| message_window::has_key(m, key) && self.account_of(m) == account)
     }
 
     fn thread_key(&self, mail: &Mail) -> ThreadKey {

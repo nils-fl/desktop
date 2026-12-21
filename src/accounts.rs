@@ -489,6 +489,7 @@ impl Nimbra {
             false,
             |_| false,
             |m| m.account.clone().unwrap_or_else(|| id.clone()),
+            |a| spaces::in_shown_space(&self.settings, a),
         );
         if !self.hidden_drafts.is_empty() {
             mails.retain(|m| {
@@ -1553,6 +1554,7 @@ impl Nimbra {
             true,
             |m| key_of(m).is_some_and(|key| cleared.contains(&key)),
             |m| m.account.clone().unwrap_or_else(|| shown.clone()),
+            |a| spaces::in_shown_space(&self.settings, a),
         );
         // Rows made up for new drafts give way to Gmail's own once it lists them.
         self.drop_made_up_listed(&mut fresh);
