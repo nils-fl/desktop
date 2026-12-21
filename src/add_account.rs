@@ -1771,7 +1771,7 @@ impl Nimbra {
             )
             .child(
                 // Settings' own focus ring round it, once the keyboard moves to it.
-                super::settings_window::switch(t, sheet.smtp_login)
+                super::settings_window::switch(t, "smtp-login-switch", sheet.smtp_login)
                     .flex_none()
                     .relative()
                     .child(super::settings_keys::ring(focus, 10.5, t)),

@@ -236,7 +236,9 @@ settings-text-size-named = Tekstin koko: { $size }
 settings-text-size-back-to-default = Palauta oletus
 
 # The app icons' names (Settings › Appearance › App Icon).
-settings-app-icon-nimbra = Nimbra
+settings-app-icon-nimbra = Automaattinen
+settings-app-icon-nimbra-light = Nimbra vaalea
+settings-app-icon-nimbra-dark = Nimbra tumma
 settings-app-icon-daybreak = Aamunkoitto
 settings-app-icon-borealis = Revontulet
 settings-app-icon-ember = Hiillos

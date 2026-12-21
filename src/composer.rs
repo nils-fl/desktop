@@ -185,6 +185,10 @@ pub(super) struct Composer {
     /// there, not floating (the pop-out button).
     pub(super) dock_on: Option<ThreadKey>,
     pub(super) docked: bool,
+    /// The message it answers: docked, it is written under it (`Nimbra::reply_place`).
+    pub(super) answers_at: Option<reading::Answered>,
+    /// Written there, it is to be scrolled into view once drawn (`reveal_in`).
+    pub(super) reveal: std::rc::Rc<std::cell::Cell<bool>>,
     /// Where the docked composer was last drawn, for the Send later menu to open by its
     /// button.
     pub(super) dock_rect: std::rc::Rc<std::cell::Cell<Option<Area>>>,
@@ -258,6 +262,25 @@ fn foot_needs(switches: usize, later_key: Option<&str>, icons: f32, side: f32, c
     let send = super::reading::button_width(&t!("compose-send"), cx) + key("⌘↵");
     let items = 5 + switches;
     icons + side + 30. * (2 + switches) as f32 + later + send + 40. + 8. * (items - 1) as f32
+}
+
+/// Scrolls `scroll` as little as brings `bounds`, something in it, into view: all of it
+/// where it fits, else its top.
+fn reveal_in(scroll: &gpui::ScrollHandle, bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window) {
+    let view = scroll.bounds();
+    let above = bounds.origin.y - view.origin.y;
+    let below = bounds.bottom() - view.bottom();
+    let shift = if above < gpui::px(0.) {
+        above
+    } else {
+        below.min(above).max(gpui::px(0.))
+    };
+    if shift != gpui::px(0.) {
+        let mut offset = scroll.offset();
+        offset.y -= shift;
+        scroll.set_offset(offset);
+        window.refresh();
+    }
 }
 
 /// The least the body keeps to write in, however short the card: From to Subject scroll
@@ -640,7 +663,7 @@ impl Composer {
     }
 
     /// The signature's HTML, when the message has one.
-    fn signature_html(&self) -> Option<&str> {
+    pub(super) fn signature_html(&self) -> Option<&str> {
         self.signature
             .as_ref()
             .map(|(_, html)| html.as_str())
@@ -1081,6 +1104,8 @@ impl Nimbra {
                 .flatten(),
             // Under it, or floating, as the last reply was left (the pop-out button).
             docked: !self.composer_place.reply_floats,
+            answers_at: None,
+            reveal: Default::default(),
             dock_rect: Default::default(),
             foot_width: Default::default(),
             dock_column: Default::default(),
@@ -1125,6 +1150,11 @@ impl Nimbra {
         if kind != ComposeKind::New
             && let Some(source) = source
         {
+            composer.answers_at = Some(reading::Answered {
+                nth: source.nth,
+                key: source.header.key.clone(),
+                message_id: source.header.message_id.clone(),
+            });
             composer.answers = source.thread.clone().map(|thread| {
                 let account = source
                     .account
@@ -1182,10 +1212,24 @@ impl Nimbra {
                 composer.size.1 = composer.size.1.min(window / 2.);
             }
             if self.compose_host.is_none() {
-                self.reader_to_latest.set(true);
+                self.show_docked();
             }
         }
         cx.notify();
+    }
+
+    /// The docked reply in the reading pane in view: the end of the conversation just above
+    /// it, or written in it, scrolled to (`reply_place`).
+    fn show_docked(&mut self) {
+        let inline = self
+            .mails
+            .get(self.selected)
+            .and_then(|m| self.reply_place(m))
+            .is_some();
+        match &self.compose {
+            Some(composer) if inline => composer.reveal.set(true),
+            _ => self.reader_to_latest.set(true),
+        }
     }
 
     /// Something is drawn over the composer's editor: "Save this draft?", or a sheet or
@@ -1715,9 +1759,11 @@ impl Nimbra {
         let dx = from_screen(event.position.x) - start.0;
         let dy = from_screen(event.position.y) - start.1;
         match grab {
-            // Docked: its bottom stays and the top follows the mouse (`dock_height`).
-            Grab::Resize(_, _) if docked => {
-                composer.size.1 = dock_height(dock_height(size.1, viewport.1) - dy, viewport.1);
+            // Docked: the edge grabbed follows the mouse (`dock_height`), its top under the
+            // conversation, its bottom in it.
+            Grab::Resize(_, edge) if docked => {
+                let height = dock_height(size.1, viewport.1) + f32::from(edge) * dy;
+                composer.size.1 = dock_height(height, viewport.1);
             }
             Grab::Move => {
                 composer.position = Some((
@@ -1892,7 +1938,7 @@ impl Nimbra {
                         this.request_close_compose(cx);
                     }
                 }))
-                .child(self.compose_view(&t, viewport, dock, cx))
+                .child(self.compose_view(&t, viewport, dock, false, cx))
                 .into_any_element(),
         )
     }
@@ -2092,12 +2138,17 @@ impl Nimbra {
     }
 
     /// How far up the reading pane the link pill sits: 8 px over its bottom, or over a reply
-    /// docked there, so the pill never covers the composer's buttons and status.
+    /// docked there, so the pill never covers the composer's buttons and status. One written
+    /// in the conversation (`reply_place`) scrolls with it, leaving the bottom free.
     pub(super) fn link_peek_bottom(&self) -> f32 {
+        let inline = self
+            .mails
+            .get(self.selected)
+            .is_some_and(|m| self.reply_place(m).is_some());
         let docked = self
             .compose
             .as_ref()
-            .filter(|_| self.compose_docked())
+            .filter(|_| self.compose_docked() && !inline)
             .map_or(0., |composer| {
                 dock_height(composer.size.1, self.compose_window_height())
             });
@@ -2136,7 +2187,7 @@ impl Nimbra {
         if docked {
             // A message window brings its own (`MessageWindow::render`).
             if self.compose_host.is_none() {
-                self.reader_to_latest.set(true);
+                self.show_docked();
             }
         } else {
             // Placed again as it floats: where the card was last left (`Nimbra::render`).
@@ -2763,6 +2814,7 @@ impl Nimbra {
                     false,
                     |_| false,
                     |m| m.account.clone().unwrap_or_else(|| shown.clone()),
+                    |a| spaces::in_shown_space(&self.settings, a),
                 );
             }
         }
@@ -2783,6 +2835,7 @@ impl Nimbra {
             false,
             |_| false,
             |m| m.account.clone().unwrap_or_else(|| shown.clone()),
+            |a| spaces::in_shown_space(&self.settings, a),
         );
         let pending = std::mem::take(&mut self.pending);
         let notice = self.notice.clone();
@@ -4982,12 +5035,14 @@ impl Nimbra {
     }
 
     /// `dock`: docked under a conversation, the width of its column and its side padding,
-    /// so the fields, the text and the footer line up with the messages above.
+    /// so the fields, the text and the footer line up with the messages above; `inline`:
+    /// in the conversation, under the message it answers (`Nimbra::reply_place`).
     pub(super) fn compose_view(
         &self,
         t: &Theme,
         viewport: (f32, f32),
         dock: Option<(f32, f32)>,
+        inline: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let Some(composer) = &self.compose else {
@@ -5686,6 +5741,8 @@ impl Nimbra {
             .when(full, |d| d.relative().size_full())
             // Under the conversation, across the whole pane, divided from it by a line like its own.
             .when(docked, |d| {
+                // In the conversation, scrolled into view once it has a place there.
+                let reveal = inline.then(|| (composer.reveal.clone(), self.reader_scroll.clone()));
                 d.relative()
                     .w_full()
                     .h(dp(height))
@@ -5695,13 +5752,18 @@ impl Nimbra {
                         gpui::canvas(
                             {
                                 let at = composer.dock_rect.clone();
-                                move |bounds, _, _| {
+                                move |bounds, window, _| {
                                     at.set(Some((
                                         from_screen(bounds.origin.x),
                                         from_screen(bounds.origin.y),
                                         from_screen(bounds.size.width),
                                         from_screen(bounds.size.height),
-                                    )))
+                                    )));
+                                    if let Some((reveal, scroll)) = &reveal
+                                        && reveal.take()
+                                    {
+                                        reveal_in(scroll, bounds, window);
+                                    }
                                 }
                             },
                             |_, _, _, _| {},
@@ -6344,6 +6406,17 @@ impl Nimbra {
                                         // the line under it.
                                         let top = f32::from(bounds.origin.y).ceil();
                                         let bottom = f32::from(bounds.bottom()).floor();
+                                        // Kept inside a conversation it is written in;
+                                        // anywhere else, placed as it always was.
+                                        let clip = window.content_mask().bounds;
+                                        if inline {
+                                            editor.set_clip(
+                                                f32::from(clip.origin.y).floor(),
+                                                f32::from(clip.bottom()).floor(),
+                                            );
+                                        } else {
+                                            editor.set_clip(f32::MIN, f32::MAX);
+                                        }
                                         editor.set_bounds(
                                             f32::from(bounds.origin.x) + inset,
                                             top,
@@ -6849,21 +6922,23 @@ impl Nimbra {
             .children(
                 corner_controls.map(|controls| controls.absolute().top(dp(10.)).right(dp(16.))),
             )
-            // Docked, its top edge sets how tall it is.
+            // Docked, its top edge sets how tall it is; in the conversation, its bottom one.
             .when(docked, |d| {
+                let edge = if inline { 1 } else { -1 };
                 d.child(
                     div()
                         .absolute()
-                        .top(dp(-8.))
+                        .when(inline, |d| d.bottom(dp(-8.)))
+                        .when(!inline, |d| d.top(dp(-8.)))
                         .left(dp(16.))
                         .right(dp(16.))
                         .h(dp(14.))
                         .cursor(gpui::CursorStyle::ResizeUpDown)
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, event, _, cx| {
+                            cx.listener(move |this, event, _, cx| {
                                 cx.stop_propagation();
-                                this.grab_composer(Grab::Resize(0, -1), event, cx)
+                                this.grab_composer(Grab::Resize(0, edge), event, cx)
                             }),
                         ),
                 )
@@ -7260,7 +7335,7 @@ fn save_or_redraft(
     }
 }
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)

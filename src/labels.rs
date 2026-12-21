@@ -342,12 +342,8 @@ impl Nimbra {
         self.move_label_colors(account, &listed, old, new);
         self.move_label_order(account, &listed, old, new);
         if account != self.account_id {
-            if let Some(store) = self.other_stores.get(account)
-                && let Some(mut saved) = store.load::<Saved>("meta")
-            {
-                saved.labels = listed.clone();
-                store.save_soon("meta", saved);
-            }
+            let kept = listed.clone();
+            self.change_kept_labels(account, move |labels| *labels = kept);
             self.account_labels.insert(account.to_string(), listed);
             self.labels_whole.insert(account.to_string());
             return;
@@ -493,12 +489,10 @@ impl Nimbra {
                         if let Some(labels) = this.account_labels.get_mut(&account) {
                             labels.retain(|l| l.id != id);
                         }
-                        if let Some(store) = this.other_stores.get(&account)
-                            && let Some(mut saved) = store.load::<Saved>("meta")
-                        {
-                            saved.labels.retain(|l| l.id != id);
-                            store.save_soon("meta", saved);
-                        }
+                        let gone = id.clone();
+                        this.change_kept_labels(&account, move |labels| {
+                            labels.retain(|l| l.id != gone)
+                        });
                         for mail in &mut this.mails {
                             if mail.account.as_deref() == Some(account.as_str()) {
                                 mail.labels.retain(|l| *l != id);
@@ -970,14 +964,30 @@ impl Nimbra {
         }
         if let Some(labels) = self.account_labels.get_mut(account) {
             set(labels);
-            if let Some(store) = self.other_stores.get(account)
-                && let Some(mut saved) = store.load::<Saved>("meta")
-            {
-                saved.labels = labels.clone();
-                store.save_soon("meta", saved);
-            }
+            let kept = labels.clone();
+            self.change_kept_labels(account, move |labels| *labels = kept);
         }
         self.merge_every_labels();
+    }
+
+    /// Changes the labels kept for another account (its "meta" record) on its store's
+    /// writer, as the record is there by then: reading it here first would wait on the
+    /// window's thread for any write of it still queued. An account with no record yet, or
+    /// one that can't be read, is left with a `null` one, which every reader (`load` of a
+    /// `Meta`) takes for no record, as the account's next refresh does.
+    pub(super) fn change_kept_labels(
+        &self,
+        account: &str,
+        change: impl FnOnce(&mut Vec<mail::Label>) + Send + 'static,
+    ) {
+        if let Some(store) = self.other_stores.get(account) {
+            // Its answer is not waited for: the labels shown were changed already.
+            drop(store.update_soon("meta", move |saved: &mut Option<Saved>| {
+                if let Some(saved) = saved {
+                    change(&mut saved.labels);
+                }
+            }));
+        }
     }
 
     /// The id of the label whose mailbox is open, in `account` (every account's view of a

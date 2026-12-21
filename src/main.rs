@@ -820,6 +820,12 @@ fn main() {
                 Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Regular.ttf").as_slice()),
                 Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Medium.ttf").as_slice()),
                 Cow::Borrowed(include_bytes!("../assets/fonts/Geist-SemiBold.ttf").as_slice()),
+                // Italic and bold italic, for the text the app draws itself (the reader):
+                // without them it is upright.
+                Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Italic.ttf").as_slice()),
+                Cow::Borrowed(
+                    include_bytes!("../assets/fonts/Geist-SemiBoldItalic.ttf").as_slice(),
+                ),
                 Cow::Borrowed(include_bytes!("../assets/fonts/GeistMono-Regular.ttf").as_slice()),
                 Cow::Borrowed(include_bytes!("../assets/fonts/GeistMono-Medium.ttf").as_slice()),
                 // Only for Inbox zero's Classic headline and line of the day (`theme::serif`).

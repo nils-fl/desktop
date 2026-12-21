@@ -236,7 +236,9 @@ settings-text-size-named = Μέγεθος κειμένου: { $size }
 settings-text-size-back-to-default = Επαναφορά στην προεπιλογή
 
 # The app icons' names (Settings › Appearance › App Icon).
-settings-app-icon-nimbra = Nimbra
+settings-app-icon-nimbra = Αυτόματο
+settings-app-icon-nimbra-light = Nimbra ανοιχτόχρωμο
+settings-app-icon-nimbra-dark = Nimbra σκουρόχρωμο
 settings-app-icon-daybreak = Daybreak
 settings-app-icon-borealis = Borealis
 settings-app-icon-ember = Ember

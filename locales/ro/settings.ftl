@@ -236,7 +236,9 @@ settings-text-size-named = Mărimea textului: { $size }
 settings-text-size-back-to-default = Înapoi la implicit
 
 # The app icons' names (Settings › Appearance › App Icon).
-settings-app-icon-nimbra = Nimbra
+settings-app-icon-nimbra = Automată
+settings-app-icon-nimbra-light = Nimbra luminoasă
+settings-app-icon-nimbra-dark = Nimbra întunecată
 settings-app-icon-daybreak = Zori
 settings-app-icon-borealis = Aurora
 settings-app-icon-ember = Jar

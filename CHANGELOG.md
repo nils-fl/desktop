@@ -1,5 +1,25 @@
 # Nimbra changelog
 
+## [Unreleased]
+
+### New
+- **Reply right under the message you're answering.** When you reply to an earlier message in a conversation, the reply opens just below that message instead of at the bottom, so it's clear which one you're answering. Replies to the latest message open where they always have, and popping a reply out and docking it back works as before. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- **Your reply shows in the conversation as soon as you send it.** You no longer wait for the server to file it in Sent before it appears under the message you answered. It goes again if you press Undo or it can't be sent, and gives way to the copy your mail server keeps once that arrives. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- **Your app icon shows in Finder too, and Nimbra Light and Dark are choices.** The icon you pick in Settings › Appearance now also shows in the Applications folder, Launchpad and Spotlight, not only the Dock. The default is now called Automatic and follows your Mac's icon style, and Nimbra Light and Nimbra Dark keep one look whatever the system uses. Going back to Automatic puts the app's own icon back. Thanks, [kwinchester531](https://github.com/kwinchester531).
+
+### Changed
+- **Lighter while mail loads.** Waiting for a loading line to show or go, Nimbra redrew the whole window on every frame; it now draws it again only at the moment the line changes, which saves power. Thanks, [nils-fl](https://github.com/nils-fl).
+- **Opening Nimbra with a large mailbox is smoother.** Downloading older mail now starts in the background, so the window no longer stalls while it gets ready. Thanks, [nils-fl](https://github.com/nils-fl).
+- **Fewer disk writes while Nimbra sits idle.** A check that finds nothing new no longer saves your Inbox to disk again. Thanks, [nils-fl](https://github.com/nils-fl).
+- **Smoother scrolling in long conversations.** Where a message starts its quoted history, and the start shown of a very long message, are now worked out once instead of on every frame while you scroll. Thanks, [nils-fl](https://github.com/nils-fl).
+- **Switches slide.** Turning a setting on or off in Settings now slides its switch across and fades its colour, instead of jumping. With Reduce motion on, it changes at once. Thanks, [kwinchester531](https://github.com/kwinchester531).
+
+### Fixed
+- Moving up through the email list with the arrow keys now stops each email right under the day heading pinned at the top, where the first email sits, instead of sliding it under the heading or its fade. Moving down leaves a small gap below it at the bottom, as the search results and Settings search do.
+- **Each Space keeps to its own mail.** New mail for an account in another Space no longer shows up in the All inboxes of the Space you're in; it waits in its own Space. The same goes for a change made in another Space, such as a star or a draft, in every account's mailboxes.
+- **Smooth scrolling with many conversations picked.** With a long run of conversations picked, the list worked out what a drag would carry again for every picked row it drew, on every frame, so scrolling could stutter. It now does this once. Thanks, [nils-fl](https://github.com/nils-fl).
+- **Italic text in an email is italic.** With Show original formatting off, words an email puts in italics were drawn upright, as Nimbra had only Geist's upright faces. It now has Geist's italic and bold italic. Thanks, [MDrueke](https://github.com/MDrueke).
+
 ## [0.1.80] - 2026-12-21
 
 ### New

@@ -106,8 +106,7 @@ impl SettingsWindow {
                 )
                 .label(),
                 &t!("settings-ai-on-detail"),
-                switch(t, settings.on)
-                    .id("ai-on")
+                switch(t, "ai-on", settings.on)
                     .stop(self.stops.get("ai-on", cx).round(10.5), t)
                     .on_click(cx.listener(|this, _, _, cx| {
                         ai_settings::change(|s| s.on = !s.on);

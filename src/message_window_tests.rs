@@ -284,3 +284,19 @@ fn an_answer_in_the_window_takes_the_place_of_its_reply_there_and_the_main_windo
         "the main window's message as it was"
     );
 }
+
+#[test]
+fn a_thread_is_known_by_its_key_without_making_one() {
+    let row = |id: Option<&str>, subject: &str| {
+        Mail::from(nimbra_core::listing::Row {
+            id: id.map(str::to_string),
+            subject: subject.into(),
+            ..Default::default()
+        })
+    };
+    for mail in [row(Some("t1"), "Lunch"), row(None, "Lunch")] {
+        for key in ["t1", "Lunch", "t2"] {
+            assert_eq!(has_key(&mail, key), key_of(&mail) == key, "{key}");
+        }
+    }
+}

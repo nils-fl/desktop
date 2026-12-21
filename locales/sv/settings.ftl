@@ -236,7 +236,9 @@ settings-text-size-named = Textstorlek: { $size }
 settings-text-size-back-to-default = Tillbaka till standard
 
 # The app icons' names (Settings › Appearance › App Icon).
-settings-app-icon-nimbra = Nimbra
+settings-app-icon-nimbra = Automatisk
+settings-app-icon-nimbra-light = Nimbra ljus
+settings-app-icon-nimbra-dark = Nimbra mörk
 settings-app-icon-daybreak = Gryning
 settings-app-icon-borealis = Norrsken
 settings-app-icon-ember = Glöd

@@ -674,6 +674,9 @@ struct Source {
     /// The conversation it is in, marked done once the answer is sent when Settings says
     /// so (`done_after_answer`).
     thread: Option<String>,
+    /// Its place in the conversation, counted from the oldest: a reply docked there is
+    /// written under it (`Nimbra::reply_place`).
+    nth: usize,
 }
 
 /// Which message a `Source` is, whatever mail it is (sample mail has no Message-ID): its
@@ -704,11 +707,13 @@ impl Source {
             fallback_all: mail.reply_all.clone(),
             account: mail.account.clone(),
             thread: mail.id.clone(),
+            nth: mail.earlier.len(),
         }
     }
 
-    /// An earlier message in a thread.
-    fn earlier(mail: &Mail, earlier: &crate::data::Earlier) -> Self {
+    /// The earlier message at `k` in a thread (`Mail::earlier`, newest first).
+    fn earlier(mail: &Mail, k: usize) -> Option<Self> {
+        let earlier = mail.earlier.get(k)?;
         let reply_to = mail
             .id
             .clone()
@@ -718,7 +723,7 @@ impl Source {
                 message_id: earlier.header.message_id.clone(),
                 references: earlier.header.references.clone(),
             });
-        Source {
+        Some(Source {
             subject: mail.subject.to_string(),
             sender: earlier.sender.to_string(),
             header: earlier.header.clone(),
@@ -729,7 +734,8 @@ impl Source {
             fallback_all: Vec::new(),
             account: mail.account.clone(),
             thread: mail.id.clone(),
-        }
+            nth: mail.earlier.len() - 1 - k,
+        })
     }
 }
 
@@ -870,6 +876,11 @@ pub struct Nimbra {
     /// The Inbox kept on this Mac is empty. Until the store is open this goes by the saved
     /// file's size, which is enough to open on Inbox Zero instead of the skeleton.
     inbox_saved_empty: bool,
+    /// The Inbox's rows as last saved to the shown account's store (`persist`): its store,
+    /// a print of the record and its rows (`mailbox::rows_print`), and when. A check that
+    /// changed none of them does not write them again, for `ROWS_SAVED_FOR`. Dropped when
+    /// the record is written or cleared elsewhere, or the store is let go.
+    inbox_rows_saved: Option<mailbox::RowsSaved>,
     /// The last All inboxes listing had every account's whole Inbox: each was reached and
     /// none had a second page. Only then does empty mean Inbox Zero there.
     all_inboxes_whole: bool,
@@ -955,6 +966,8 @@ pub struct Nimbra {
     dbs: HashMap<String, Arc<nimbra_core::mailstore::MailStore>>,
     /// The background fill of each account's older mail, while it runs.
     fills: HashMap<String, nimbra_core::mailstore::Backfill>,
+    /// The accounts whose fill is being started in the background (`tend_fills`).
+    fills_starting: HashSet<String>,
     /// A mailbox was checked from the kept mail this session: the fills may start.
     fill_ready: bool,
     /// The sidebar and Settings are redrawn now and then while a fill is under way
@@ -1052,6 +1065,8 @@ pub struct Nimbra {
     pruned: HashMap<ThreadKey, Vec<(View, Mail)>>,
     /// The height of an open earlier message as last laid out, by thread and place.
     fold_heights: reading::FoldHeights,
+    /// What the reader works out of each message's text, kept between redraws.
+    text_cuts: reading::TextCuts,
     /// A folded message's line, as last laid out: where one opens from and folds to.
     fold_line: std::rc::Rc<std::cell::Cell<f32>>,
     /// A message opening or folding, for the emails under it (`reading::FoldLead`).
@@ -1394,6 +1409,8 @@ pub struct Nimbra {
     focus_restore: Option<(bool, bool)>,
     /// The line over the list while mail is checked (`ui::LoadingLine`).
     checking_line: crate::ui::LoadingLine,
+    /// When a loading line next changes on its own (`ui::redraw_at`).
+    line_timer: Option<(std::time::Instant, gpui::Task<()>)>,
     /// The light on the Inbox zero horizon while an empty inbox is checked: only for a check
     /// that takes a while, so switching accounts never flashes it.
     zero_line: crate::ui::LoadingLine,
@@ -1603,6 +1620,8 @@ pub struct Nimbra {
     /// The pill in `undo_window` is that message's being sent (its composer's serial):
     /// it turns into "Sent" once that one is.
     undo_sending: Option<u64>,
+    /// Replies shown in their conversations from Send until listed there (`OnItsWay`).
+    on_its_way: Vec<outgoing::OnItsWay>,
     undo_gen: usize,
     /// The pill in `undo_window` was offered by the command being handled and follows no
     /// action yet: an action that command begins shows in it (`toast_job`).
@@ -2108,6 +2127,7 @@ impl Nimbra {
             .clamp(LIST_MIN, LIST_MAX);
         let mut this = Self {
             inbox_saved_empty: false,
+            inbox_rows_saved: None,
             all_inboxes_whole: false,
             all_inboxes_saved_empty: false,
             all_inboxes_reached: false,
@@ -2117,6 +2137,7 @@ impl Nimbra {
             other_stores: HashMap::new(),
             dbs: HashMap::new(),
             fills: HashMap::new(),
+            fills_starting: HashSet::new(),
             fill_ready: false,
             watching_fills: false,
             bars: HashMap::new(),
@@ -2273,6 +2294,7 @@ impl Nimbra {
             filter_switched: None,
             fold_gen: 0,
             checking_line: Default::default(),
+            line_timer: None,
             zero_line: crate::ui::LoadingLine::patient(Duration::from_millis(700)),
             reader_line: Default::default(),
             finder_line: Default::default(),
@@ -2414,6 +2436,7 @@ impl Nimbra {
             saved_drafts: HashMap::new(),
             pruned: HashMap::new(),
             fold_heights: Default::default(),
+            text_cuts: Default::default(),
             fold_line: std::rc::Rc::new(std::cell::Cell::new(53.)),
             fold_lead: Default::default(),
             opened_elsewhere: HashMap::new(),
@@ -2487,6 +2510,7 @@ impl Nimbra {
             },
             undo_window: None,
             undo_sending: None,
+            on_its_way: Vec::new(),
             undo_gen: 0,
             undo_free: false,
             frame: None,
@@ -3707,7 +3731,7 @@ impl Nimbra {
     fn row_of(&self, key: &str, account: &str) -> Option<usize> {
         self.mails
             .iter()
-            .position(|m| message_window::key_of(m) == key && self.account_of(m) == account)
+            .position(|m| message_window::has_key(m, key) && self.account_of(m) == account)
     }
 
     fn thread_key(&self, mail: &Mail) -> ThreadKey {
@@ -3980,6 +4004,7 @@ impl Nimbra {
             // sign-in checks) opens it where it was. Only signing out or removing the
             // account deletes it.
             self.store = None;
+            self.inbox_rows_saved = None;
             self.checks.forget();
             self.offline = false;
             self.stop_retrying();
@@ -5158,13 +5183,16 @@ impl Nimbra {
             && self.pull == 0.;
         let reading = self.reader_loading();
         let searching = self.finder_open && self.finder_coming.server;
-        if self.zero_line.update(zero_waiting_now)
-            | self.checking_line.update(checking)
-            | self.reader_line.update(reading)
-            | self.finder_line.update(searching)
-        {
-            window.request_animation_frame();
-        }
+        let at = [
+            self.zero_line.update(zero_waiting_now),
+            self.checking_line.update(checking),
+            self.reader_line.update(reading),
+            self.finder_line.update(searching),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        crate::ui::redraw_at(at, &mut self.line_timer, cx);
         self.frame = Some(crate::csd::content_bounds(window));
         // The update's progress stays on screen while Nimbra is the app in use. Asked of the
         // app, not of its key window: opening or clicking the card itself moves the key
@@ -5873,7 +5901,7 @@ impl Nimbra {
             .when(self.palette && !empty, |d| d.child(self.palette(&t, cx)))
             .when(
                 self.compose.is_some() && !composing_elsewhere && !self.compose_docked(),
-                |d| d.child(self.compose_view(&t, viewport, None, cx)),
+                |d| d.child(self.compose_view(&t, viewport, None, false, cx)),
             )
             .when(self.new_label.is_some(), |d| {
                 d.child(self.new_label_view(&t, cx))

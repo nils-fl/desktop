@@ -88,8 +88,7 @@ impl SettingsWindow {
                 keywords = ["gestures"]
             ),
             |id| {
-                switch(t, swipes.mouse)
-                    .id(id)
+                switch(t, id, swipes.mouse)
                     .stop(self.stops.get(id, cx).round(10.5), t)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let next = Swipes {

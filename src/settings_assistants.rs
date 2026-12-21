@@ -79,8 +79,7 @@ impl SettingsWindow {
                 )
                 .label(),
                 &t!("settings-assistants-on-detail"),
-                switch(t, on)
-                    .id("mcp-on")
+                switch(t, "mcp-on", on)
                     .stop(self.stops.get("mcp-on", cx).round(10.5), t)
                     .on_click(cx.listener(|this, _, _, cx| this.turn_assistants(cx))),
             )],

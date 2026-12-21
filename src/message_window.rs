@@ -43,6 +43,8 @@ pub(super) struct MessageWindow {
     /// The line under the toolbar while the thread or its emails load, as in the main
     /// window (`ui::LoadingLine`).
     loading_line: crate::ui::LoadingLine,
+    /// When the loading line next changes on its own (`ui::redraw_at`).
+    line_timer: Option<(std::time::Instant, gpui::Task<()>)>,
     /// When it opened, still unseen: it shows once its emails are drawn, or after
     /// `REVEAL_WITHIN` at most (`reveal`).
     unseen_since: Option<std::time::Instant>,
@@ -62,6 +64,14 @@ const REVEAL_WITHIN: std::time::Duration = std::time::Duration::from_millis(800)
 /// The key a thread is known by here.
 pub(super) fn key_of(mail: &Mail) -> String {
     mail.id.clone().unwrap_or_else(|| mail.subject.to_string())
+}
+
+/// Whether `mail` is known by `key` (`key_of`), without making its key.
+pub(super) fn has_key(mail: &Mail, key: &str) -> bool {
+    match &mail.id {
+        Some(id) => id == key,
+        None => mail.subject.as_str() == key,
+    }
 }
 
 impl MessageWindow {
@@ -106,6 +116,7 @@ impl MessageWindow {
             scrolled: Default::default(),
             to_latest: Default::default(),
             loading_line: Default::default(),
+            line_timer: None,
             unseen_since: Some(std::time::Instant::now()),
             asked: false,
             snooze_anchor: Default::default(),
@@ -179,7 +190,7 @@ impl MessageWindow {
         n.mails
             .iter()
             .chain(n.cache.values().flatten())
-            .find(|m| key_of(m) == self.key && n.account_of(m) == self.account)
+            .find(|m| has_key(m, &self.key) && n.account_of(m) == self.account)
     }
 
     /// `found` with this window's content when that copy has none: a cached list keeps
@@ -197,10 +208,15 @@ impl MessageWindow {
     /// as last seen, with the messages opened or folded here since.
     pub(super) fn current(&self, n: &Nimbra) -> Mail {
         let found = self.found(n);
-        let mut mail = found.map_or_else(|| self.last.clone(), |m| self.with_content(m));
+        let mail = found.map_or_else(|| self.last.clone(), |m| self.with_content(m));
+        self.as_shown(n, mail, found.is_some())
+    }
+
+    /// `current` of the thread as it was found (`found`: the app still has it).
+    fn as_shown(&self, n: &Nimbra, mut mail: Mail, found: bool) -> Mail {
         // On a mail no account means the one shown, which may no longer be this one's.
         mail.account = (self.account != n.account_id).then(|| self.account.clone());
-        if found.is_none() {
+        if !found {
             n.opened_elsewhere(&mut mail);
         }
         mail
@@ -227,10 +243,14 @@ impl MessageWindow {
         if self.account.is_empty() && !n.settings.accounts.iter().any(|a| a.id.is_empty()) {
             self.account = n.account_id.clone();
         }
-        if let Some(mail) = self.found(n).map(|m| self.with_content(m)) {
-            self.last = mail;
+        // Looked for once: the thread is drawn, and kept as last seen, from one copy.
+        match self.found(n).map(|m| self.with_content(m)) {
+            Some(mail) => {
+                self.last = mail.clone();
+                self.as_shown(n, mail, true)
+            }
+            None => self.as_shown(n, self.last.clone(), false),
         }
-        self.current(n)
     }
 
     /// Runs `act` on this window's thread, and closes the window if it was done. Where the
@@ -620,9 +640,8 @@ impl Render for MessageWindow {
                     .filter_map(|key| self.mail_views.slot(key))
                     .any(|slot| slot.waiting()));
         self.reveal(loading && m.loaded, window, cx);
-        if self.loading_line.update(loading) {
-            window.request_animation_frame();
-        }
+        let at = self.loading_line.update(loading);
+        crate::ui::redraw_at(at, &mut self.line_timer, cx);
         let width = from_screen(crate::csd::content_size(window).width);
 
         // As the main window's toolbar (`reading.rs`): the actions as words, then icons.
@@ -904,7 +923,7 @@ impl Render for MessageWindow {
             let here = Some(window.window_handle());
             let content = self.owner.update(cx, |n, cx| {
                 under.splice(0..0, n.ai_card_view(&t, &m, here, cx));
-                n.conversation(&t, &conversation, under, cx)
+                n.conversation(&t, &conversation, under, None, cx)
             });
             let scroll = div()
                 .id("message-window-scroll")

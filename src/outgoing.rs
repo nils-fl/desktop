@@ -4,6 +4,8 @@
 
 use super::*;
 
+use super::composer::now_ms;
+use crate::data::{Earlier, Header};
 use crate::outbox::{self, CaughtUp, Stuck, TRIES, catch_up, with_caught_up};
 use std::{cell::Cell, rc::Rc};
 
@@ -516,7 +518,13 @@ impl Nimbra {
                 if had_draft {
                     self.recount_drafts_soon(&job.account, cx);
                 }
-                if let Some(thread) = conversation {
+                // Shown in the conversation it answers until its own copy is listed there.
+                let answered_in = serial.and_then(|serial| self.on_its_way_sent(serial, cx));
+                for thread in conversation
+                    .into_iter()
+                    .chain(answered_in)
+                    .collect::<HashSet<String>>()
+                {
                     self.reload_sent_in(&job.account, &thread, cx);
                 }
                 match serial {
@@ -565,6 +573,11 @@ impl Nimbra {
         let sign_in = error
             .is::<crate::smtp::TurnedOff>()
             .then(|| NoticeAction::SignInToSend(job.account.clone()));
+        // Not on its way after all. One left waiting goes with the outbox's catch-up, which
+        // says nothing of it here: it shows once its own copy is read, as before.
+        if let Some(serial) = serial {
+            self.drop_on_its_way(serial, cx);
+        }
         match (not_sent(signed_out, waits, unsure, shown, room), parked) {
             (NotSent::SignedOut, _) => {
                 self.compose = None;
@@ -650,6 +663,8 @@ impl Nimbra {
 
     /// Forgets an account's unsent mail: whoever signs in next must not send it.
     pub(super) fn abandon_sends(&mut self, account: &str) {
+        // Its sends forgotten never end: their replies are not on their way.
+        self.on_its_way.retain(|w| w.account != account);
         self.queue.retain(|job| job.account != account);
         self.stranded.retain(|job| job.account != account);
         self.homeless.remove(account);
@@ -1331,6 +1346,7 @@ impl Nimbra {
             return;
         };
         self.composer_gone(cx);
+        self.show_on_its_way(&composer, cx);
         self.sends.push(job.clone());
         cx.background_executor()
             .spawn(async move { job.keep_asking() })
@@ -1350,6 +1366,285 @@ impl Nimbra {
             self.finish_parked_later(serial, hold, cx);
         }
         cx.notify();
+    }
+}
+
+/// A reply sent in its conversation, shown there from Send, while Undo can take it back
+/// and on its way, until the copy the server keeps is listed there: as Gmail shows it,
+/// instead of only once that copy is read.
+pub(super) struct OnItsWay {
+    account: String,
+    thread: String,
+    serial: u64,
+    message: Earlier,
+    /// The conversation's messages when it was sent, by key: one of the account's own
+    /// copies listed there besides these, once it went, is its own.
+    before: HashSet<String>,
+    /// The server took it: its own copy may be listed now.
+    sent: bool,
+}
+
+/// What a message on its way is known by among a conversation's (`OnItsWay`): its
+/// Message-ID, which no real one can have (no angle brackets), so nothing answers or
+/// threads by it. Its key is empty, as sample mail's, so nothing asks the server about it
+/// (Delete, View source, an assistant).
+const ON_ITS_WAY: &str = "on-its-way:";
+
+/// How long a reply sent stays shown when its own copy is never listed in its
+/// conversation (a provider that files it elsewhere, or a slow Sent copy not read again).
+pub(super) const ON_ITS_WAY_FOR: Duration = Duration::from_secs(5 * 60);
+
+/// Whether `header` is a reply on its way's (`OnItsWay`), shown only in this run.
+fn on_its_way(header: &Header) -> bool {
+    header.message_id.starts_with(ON_ITS_WAY)
+}
+
+/// `row` as it may be kept on disk (the store, a mailbox's record): without the replies on
+/// their way shown in it, which only this run shows.
+pub(super) fn kept_row(row: &crate::data::Row) -> std::borrow::Cow<'_, crate::data::Row> {
+    let holds = std::iter::once(&row.header)
+        .chain(row.earlier.iter().map(|e| &e.header))
+        .chain(row.aside.iter().map(|e| &e.header))
+        .any(on_its_way);
+    if !row.loaded || !holds {
+        return std::borrow::Cow::Borrowed(row);
+    }
+    let mut row = row.clone();
+    let messages: Vec<mail::Message> = row
+        .messages()
+        .into_iter()
+        .filter(|e| !on_its_way(&e.header))
+        .map(as_message)
+        .collect();
+    if !messages.is_empty() {
+        row.fill(messages);
+    }
+    std::borrow::Cow::Owned(row)
+}
+
+/// A message as the engine gives it, from what a conversation holds of it: an open one as
+/// unread, which opens it again (`listing::Row::fill`).
+fn as_message(e: Earlier) -> mail::Message {
+    let h = e.header;
+    mail::Message {
+        others: h
+            .to
+            .iter()
+            .chain(&h.cc)
+            .map(|p| p.address.clone())
+            .collect(),
+        address: h.from.address.clone(),
+        key: h.key,
+        from: h.from,
+        to: h.to,
+        cc: h.cc,
+        bcc: h.bcc,
+        reply_to: h.reply_to,
+        attachments: h.attachments,
+        unsubscribe: h.unsubscribe,
+        message_id: h.message_id,
+        references: h.references,
+        delivered_to: h.delivered_to,
+        sender: e.sender,
+        snippet: e.snippet,
+        timestamp_ms: h.date_ms,
+        blocks: e.blocks,
+        html: e.html,
+        authenticity: h.authenticity,
+        own_copy: h.own_copy,
+        unread: e.expanded,
+        bin: h.bin,
+        security: h.security,
+    }
+}
+
+/// "Name <address>", or a bare address, as a person.
+fn person(text: &str) -> mail::Person {
+    match text.split_once('<') {
+        Some((name, rest)) => mail::Person {
+            name: name.trim().trim_matches('"').trim().to_string(),
+            address: rest.trim_end_matches('>').trim().to_string(),
+        },
+        None => mail::Person {
+            name: String::new(),
+            address: text.trim().to_string(),
+        },
+    }
+}
+
+impl Nimbra {
+    /// Shows the reply `composer` has just sent in the conversation it answers.
+    fn show_on_its_way(&mut self, composer: &Composer, cx: &mut Context<Self>) {
+        // Only a reply: a forward goes to others, often in a conversation of its own.
+        let Some((account, thread)) = composer
+            .answers
+            .clone()
+            .filter(|_| composer.reply.is_some())
+        else {
+            return;
+        };
+        let out = composer.outgoing(cx);
+        let entry = self.settings.accounts.iter().find(|a| a.id == account);
+        let from = out.from.clone().unwrap_or_else(|| mail::Person {
+            name: entry.map(|a| a.name.clone()).unwrap_or_default(),
+            address: entry.map(|a| a.email.clone()).unwrap_or_default(),
+        });
+        let people = |list: &str| {
+            list.split(',')
+                .filter(|p| !p.trim().is_empty())
+                .map(person)
+                .collect()
+        };
+        // What was written and the signature: the quote stays folded away, as it is shown.
+        let mut text = composer.typed(cx);
+        if let Some(signature) = composer.signature_html() {
+            let signature = crate::signature::to_text(signature);
+            if !signature.is_empty() {
+                text.push_str("\n\n");
+                text.push_str(&signature);
+            }
+        }
+        let paragraphs: Vec<String> = text
+            .split("\n\n")
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(String::from)
+            .collect();
+        let message = Earlier {
+            sender: from.label().to_string(),
+            snippet: paragraphs.join(" ").chars().take(200).collect(),
+            blocks: crate::rich::from_text(paragraphs),
+            expanded: true,
+            header: Header {
+                message_id: format!("{ON_ITS_WAY}{}", composer.serial),
+                from,
+                to: people(&out.to),
+                cc: people(&out.cc),
+                date_ms: now_ms(),
+                attachments: composer.kept.clone(),
+                own_copy: true,
+                ..Default::default()
+            },
+            html: out.html,
+        };
+        let before = self
+            .row_of(&thread, &account)
+            .map(|row| {
+                let messages = self.mails[row].messages();
+                messages.into_iter().map(|e| e.header.key).collect()
+            })
+            .unwrap_or_default();
+        self.on_its_way.push(OnItsWay {
+            account: account.clone(),
+            thread: thread.clone(),
+            serial: composer.serial,
+            message,
+            before,
+            sent: false,
+        });
+        self.refill_on_its_way(&account, &thread, cx);
+    }
+
+    /// Takes the reply `serial` sent back out of its conversation: undone, or not sent.
+    pub(super) fn drop_on_its_way(&mut self, serial: u64, cx: &mut Context<Self>) {
+        let Some(at) = self.on_its_way.iter().position(|w| w.serial == serial) else {
+            return;
+        };
+        let gone = self.on_its_way.remove(at);
+        self.refill_on_its_way(&gone.account, &gone.thread, cx);
+    }
+
+    /// Lays out the conversation `thread` again with the replies on their way to it,
+    /// wherever it is loaded: the list shown and those kept for a return.
+    fn refill_on_its_way(&mut self, account: &str, thread: &str, cx: &mut Context<Self>) {
+        let shown = self.account_id.clone();
+        let loaded: Vec<Vec<Earlier>> = self
+            .mails
+            .iter()
+            .chain(self.cache.values().flatten())
+            .filter(|m| {
+                m.loaded
+                    && m.id.as_deref() == Some(thread)
+                    && m.account.as_deref().unwrap_or(&shown) == account
+            })
+            .map(|m| m.messages())
+            .collect();
+        if loaded.is_empty() {
+            return;
+        }
+        let refilled: Vec<Vec<mail::Message>> = loaded
+            .into_iter()
+            .map(|messages| {
+                let mut messages: Vec<mail::Message> = messages
+                    .into_iter()
+                    .filter(|e| !on_its_way(&e.header))
+                    .map(as_message)
+                    .collect();
+                self.add_on_its_way(account, thread, &mut messages);
+                messages
+            })
+            .collect();
+        let mut refilled = refilled.into_iter();
+        for m in self
+            .mails
+            .iter_mut()
+            .chain(self.cache.values_mut().flatten())
+            .filter(|m| {
+                m.loaded
+                    && m.id.as_deref() == Some(thread)
+                    && m.account.as_deref().unwrap_or(&shown) == account
+            })
+        {
+            if let Some(messages) = refilled.next().filter(|messages| !messages.is_empty()) {
+                m.fill(messages);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Adds to `account`'s conversation `thread` (oldest first), as read, the replies on
+    /// their way to it, and lets go of those whose own copy it now lists: sent, and a
+    /// message it had not, the account's own copy or from the address it went from (Microsoft
+    /// says nothing of own copies). Those it never lists go `ON_ITS_WAY_FOR` after they went.
+    pub(super) fn add_on_its_way(
+        &mut self,
+        account: &str,
+        thread: &str,
+        messages: &mut Vec<mail::Message>,
+    ) {
+        self.on_its_way.retain(|w| {
+            let from = &w.message.header.from.address;
+            w.account != account
+                || w.thread != thread
+                || !w.sent
+                || !messages.iter().any(|m| {
+                    !m.key.is_empty()
+                        && !w.before.contains(&m.key)
+                        && (m.own_copy || m.from.address.eq_ignore_ascii_case(from))
+                })
+        });
+        let ours = self
+            .on_its_way
+            .iter()
+            .filter(|w| w.account == account && w.thread == thread);
+        messages.extend(ours.map(|w| as_message(w.message.clone())));
+        messages.sort_by_key(|m| m.timestamp_ms);
+    }
+
+    /// The reply `serial` was taken by the server: its own copy is looked for in its
+    /// conversation from now, and it goes by itself after `ON_ITS_WAY_FOR`. The conversation
+    /// it is in, to read again.
+    fn on_its_way_sent(&mut self, serial: u64, cx: &mut Context<Self>) -> Option<String> {
+        let w = self.on_its_way.iter_mut().find(|w| w.serial == serial)?;
+        w.sent = true;
+        let thread = w.thread.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ON_ITS_WAY_FOR).await;
+            this.update(cx, |this, cx| this.drop_on_its_way(serial, cx))
+                .ok();
+        })
+        .detach();
+        Some(thread)
     }
 }
 

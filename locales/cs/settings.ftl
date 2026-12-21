@@ -244,7 +244,9 @@ settings-text-size-named = Velikost textu: { $size }
 settings-text-size-back-to-default = Zpět na výchozí
 
 # The app icons' names (Settings › Appearance › App Icon).
-settings-app-icon-nimbra = Nimbra
+settings-app-icon-nimbra = Automatická
+settings-app-icon-nimbra-light = Nimbra světlá
+settings-app-icon-nimbra-dark = Nimbra tmavá
 settings-app-icon-daybreak = Úsvit
 settings-app-icon-borealis = Polární záře
 settings-app-icon-ember = Žhavé uhlíky

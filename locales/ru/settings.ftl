@@ -236,7 +236,9 @@ settings-text-size-named = Размер текста: { $size }
 settings-text-size-back-to-default = Вернуть обычный
 
 # The app icons' names (Settings › Appearance › App Icon).
-settings-app-icon-nimbra = Nimbra
+settings-app-icon-nimbra = Автоматически
+settings-app-icon-nimbra-light = Nimbra светлая
+settings-app-icon-nimbra-dark = Nimbra тёмная
 settings-app-icon-daybreak = Рассвет
 settings-app-icon-borealis = Сияние
 settings-app-icon-ember = Уголёк

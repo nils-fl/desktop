@@ -416,6 +416,11 @@ mod platform {
         scale: std::cell::Cell<f32>,
         /// The page's zoom (`set_zoom`).
         zoom: std::cell::Cell<f32>,
+        /// The part of the window it may show in, top to bottom (`set_clip`).
+        clip: std::cell::Cell<(f32, f32)>,
+        /// Shown (`set_visible`), and cut away for being scrolled past the top of its clip.
+        shown: std::cell::Cell<bool>,
+        cut: std::cell::Cell<bool>,
     }
 
     impl NativeEditor {
@@ -488,6 +493,9 @@ mod platform {
                 #[cfg(target_os = "windows")]
                 scale: std::cell::Cell::new(1.),
                 zoom: std::cell::Cell::new(1.),
+                clip: std::cell::Cell::new((f32::MIN, f32::MAX)),
+                shown: std::cell::Cell::new(false),
+                cut: std::cell::Cell::new(false),
             })
         }
 
@@ -685,11 +693,25 @@ mod platform {
             self.scale.set(_scale);
         }
 
+        /// Where it is, in window points, cut short at the bottom of its clip; scrolled
+        /// past its top, where it would cover what is drawn above, it hides until back.
         pub fn set_bounds(&self, x: f32, y: f32, width: f32, height: f32) {
+            let (top, bottom) = self.clip.get();
+            let height = height.min(bottom - y);
             let _ = self.view.set_bounds(Rect {
                 position: LogicalPosition::new(x as f64, y as f64).into(),
                 size: LogicalSize::new(width.max(1.) as f64, height.max(1.) as f64).into(),
             });
+            let cut = y < top || height < 1.;
+            if self.cut.replace(cut) != cut {
+                let _ = self.view.set_visible(self.shown.get() && !cut);
+            }
+        }
+
+        /// The part of the window, top to bottom, it shows in (window points): a native
+        /// view is drawn over the app, so nothing else keeps it inside a scrolling column.
+        pub fn set_clip(&self, top: f32, bottom: f32) {
+            self.clip.set((top, bottom));
         }
 
         /// The app's notices open in windows of their own here, above the editor
@@ -697,7 +719,8 @@ mod platform {
         pub fn set_notches(&self, _: &[(f32, f32, f32, f32)]) {}
 
         pub fn set_visible(&self, visible: bool) {
-            let _ = self.view.set_visible(visible);
+            self.shown.set(visible);
+            let _ = self.view.set_visible(visible && !self.cut.get());
         }
 
         /// See-through (`false`) or not: the view stays on screen and keeps running (a
@@ -774,6 +797,7 @@ mod platform {
         pub fn blur(&self) {}
         pub fn set_scale(&self, _: f32) {}
         pub fn set_bounds(&self, _: f32, _: f32, _: f32, _: f32) {}
+        pub fn set_clip(&self, _: f32, _: f32) {}
         pub fn set_notches(&self, _: &[(f32, f32, f32, f32)]) {}
         pub fn set_visible(&self, _: bool) {}
         pub fn set_opaque(&self, _: bool) {}
@@ -967,6 +991,9 @@ mod drawn {
         pub fn set_bounds(&self, x: f32, y: f32, width: f32, height: f32) {
             self.view.set_bounds(x, y, width, height);
         }
+
+        /// The app draws the editor, cut to where it draws it (a scrolling column).
+        pub fn set_clip(&self, _: f32, _: f32) {}
 
         /// The app draws its notices over the editor itself: nothing to cut out.
         pub fn set_notches(&self, _: &[(f32, f32, f32, f32)]) {}

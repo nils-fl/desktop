@@ -2698,6 +2698,9 @@ impl Nimbra {
             (!original).then_some(READER_WIDEST)
         };
         let column = widest.map_or(pane_w, |widest| pane_w.min(widest));
+        let viewport = self.frame.map_or((0., 0.), |f| {
+            (from_screen(f.size.width), from_screen(f.size.height))
+        });
         // Until the message has been fetched we cannot know whether it has an original
         // (HTML) version, so show a loader, not the reader view that would flash by first.
         let loading = self.original && !m.loaded;
@@ -2719,6 +2722,20 @@ impl Nimbra {
             scrolling: self.reader_scrolled.moving(),
             to_latest: (&self.reader_scroll, &self.reader_to_latest),
         };
+        // A reply to an earlier message is written under it, in the conversation, its
+        // rows as far in as the messages' text (`reply_place`).
+        let reply = self.reply_place(m).map(|place| {
+            // Across the column: the reader's messages are inset from it, the original
+            // view's run across it already.
+            let (side, out) = if original {
+                (ORIGINAL_SIDE, 0.)
+            } else {
+                (READER_SIDE, READER_SIDE)
+            };
+            let view = self.compose_view(t, viewport, Some((column, side)), true, cx);
+            (place, div().mx(dp(-out)).child(view).into_any_element())
+        });
+        let inline = reply.is_some();
         // Who is in the thread and its Brief, under the subject.
         let mut under = Vec::new();
         if !original {
@@ -2939,15 +2956,13 @@ impl Nimbra {
                                 this.open_draft(this.selected, false, cx)
                             }))
                         })
-                        .child(self.conversation(t, &conversation, under, cx)),
+                        .child(self.conversation(t, &conversation, under, reply, cx)),
                 )
                 .child(crate::scrollbars::bar(t, &self.reader_scroll))
             })
-            // A reply being written, under the conversation it answers.
+            // A reply being written, under the conversation it answers (or in it, under
+            // the message it answers: `reply`).
             .when(self.compose_docked(), |d| {
-                let viewport = self.frame.map_or((0., 0.), |f| {
-                    (from_screen(f.size.width), from_screen(f.size.height))
-                });
                 d.on_mouse_move(
                     cx.listener(move |this, event, _, cx| this.drag_composer(event, viewport, cx)),
                 )
@@ -2957,12 +2972,15 @@ impl Nimbra {
                 )
                 // Across the whole pane, its rows as far in as an email's in the original
                 // view (in line with its attachments), in the reader too.
-                .child(div().flex_none().w_full().child(self.compose_view(
-                    t,
-                    viewport,
-                    Some((pane_w, ORIGINAL_SIDE)),
-                    cx,
-                )))
+                .when(!inline, |d| {
+                    d.child(div().flex_none().w_full().child(self.compose_view(
+                        t,
+                        viewport,
+                        Some((pane_w, ORIGINAL_SIDE)),
+                        false,
+                        cx,
+                    )))
+                })
             })
             .children(self.menu_view(t, cx))
             .children({
@@ -2976,12 +2994,14 @@ impl Nimbra {
     /// A conversation as the reader draws it, in the main window's reading pane and in a
     /// window of its own alike: the subject and the thread's banners, then its messages,
     /// which fold to their lines and open again (a single message is drawn on its own).
-    /// `under` goes under the banners (what only the reading pane shows).
+    /// `under` goes under the banners (what only the reading pane shows), and `reply`, a
+    /// reply being written, under the message at its place (`reply_place`).
     pub(super) fn conversation(
         &self,
         t: &Theme,
         conv: &Conversation,
         under: Vec<AnyElement>,
+        reply: Option<(usize, AnyElement)>,
         cx: &mut Context<Self>,
     ) -> Div {
         let m = conv.mail;
@@ -3279,13 +3299,21 @@ impl Nimbra {
                                     .px(dp(across))
                                     .into_any_element()
                             });
+                            let mut reply = reply;
                             stack_order(m.earlier.len(), newest_first)
                                 .into_iter()
-                                .filter_map(|index| match index {
-                                    0 => latest_entry.take(),
-                                    k if hidden.contains(&(k - 1)) => hidden_entry.take(),
-                                    k => earlier_entries[k - 1].take(),
+                                .flat_map(|index| {
+                                    let entry = match index {
+                                        0 => latest_entry.take(),
+                                        k if hidden.contains(&(k - 1)) => hidden_entry.take(),
+                                        k => earlier_entries[k - 1].take(),
+                                    };
+                                    let under = reply
+                                        .take_if(|(place, _)| *place == index)
+                                        .map(|(_, reply)| reply);
+                                    [entry, under]
                                 })
+                                .flatten()
                                 .collect::<Vec<_>>()
                         }),
                 )
@@ -3505,7 +3533,7 @@ impl Nimbra {
                         cx.stop_propagation();
                         let source = |mail: &Mail| match source_index {
                             0 => Some(Source::latest(mail)),
-                            k => mail.earlier.get(k - 1).map(|e| Source::earlier(mail, e)),
+                            k => Source::earlier(mail, k - 1),
                         };
                         // In a message window, written there, to its thread.
                         match window.root::<MessageWindow>().flatten() {
@@ -5429,7 +5457,7 @@ impl Nimbra {
             None => {
                 // A long message (a log sent as text) shows its start, and the rest on asking.
                 let start = (!self.whole_shown.contains(&key))
-                    .then(|| shown_start(blocks))
+                    .then(|| self.text_cuts.start(&key, blocks))
                     .flatten();
                 let show_whole = start.is_some().then(|| {
                     let key = key.clone();
@@ -5460,7 +5488,7 @@ impl Nimbra {
                         show_whole,
                     ));
                 }
-                match crate::quoted::history_block(blocks) {
+                match self.text_cuts.history(&key, blocks) {
                     Some(cut) => (
                         body(&blocks[..cut], index * BLOCK_IDS),
                         Some(shown.then(|| body(&blocks[cut..], index * BLOCK_IDS + cut))),
@@ -5940,6 +5968,101 @@ pub(super) type FoldLead = std::rc::Rc<std::cell::Cell<Option<(f32, f32)>>>;
 pub(super) type FoldHeights =
     std::cell::RefCell<HashMap<(ThreadKey, usize), std::rc::Rc<std::cell::Cell<f32>>>>;
 
+/// What the reader works out of a message's text once, not on every redraw (each frame of
+/// a scroll redraws the conversation): where its quoted history starts
+/// (`quoted::history_block`, which reads it line by line) and, for a long message, the
+/// start it shows (`shown_start`, a copy of up to `SHOWN_CHARS`). By message key
+/// (`mail_views::message_key`), with the text it was worked out from, so a message whose
+/// text changed is worked out again.
+#[derive(Default)]
+pub(super) struct TextCuts(std::cell::RefCell<Cuts>);
+
+#[derive(Default)]
+struct Cuts {
+    by_key: HashMap<String, TextCut>,
+    /// The keys in the order they came: past `TEXT_CUTS`, the first goes.
+    order: std::collections::VecDeque<String>,
+}
+
+/// The most messages `TextCuts` keeps.
+const TEXT_CUTS: usize = 256;
+
+struct TextCut {
+    of: TextOf,
+    history: Option<Option<usize>>,
+    start: Option<Option<std::rc::Rc<[Block]>>>,
+}
+
+/// Which text a cut was worked out from: a hash of what the cuts read of each block, its
+/// kind, its depth in quoted text and its text. Of the text itself, not where it is in
+/// memory: other blocks could later be where these were. Hashing it is far less than
+/// working the cuts out again (about 90 µs for 200 KB of text).
+#[derive(Clone, Copy, PartialEq)]
+struct TextOf(u64);
+
+impl TextOf {
+    fn of(blocks: &[Block]) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for block in blocks {
+            (
+                std::mem::discriminant(&block.kind),
+                block.quote,
+                &block.text,
+            )
+                .hash(&mut hasher);
+        }
+        blocks.len().hash(&mut hasher);
+        TextOf(hasher.finish())
+    }
+}
+
+impl TextCuts {
+    fn with<R>(&self, key: &str, blocks: &[Block], f: impl FnOnce(&mut TextCut) -> R) -> R {
+        let of = TextOf::of(blocks);
+        let mut cuts = self.0.borrow_mut();
+        let cuts = &mut *cuts;
+        if !cuts.by_key.contains_key(key) {
+            if cuts.order.len() >= TEXT_CUTS
+                && let Some(first) = cuts.order.pop_front()
+            {
+                cuts.by_key.remove(&first);
+            }
+            cuts.order.push_back(key.to_string());
+        }
+        let cut = cuts.by_key.entry(key.to_string()).or_insert(TextCut {
+            of,
+            history: None,
+            start: None,
+        });
+        if cut.of != of {
+            *cut = TextCut {
+                of,
+                history: None,
+                start: None,
+            };
+        }
+        f(cut)
+    }
+
+    /// `quoted::history_block` of a message's blocks, worked out once.
+    fn history(&self, key: &str, blocks: &[Block]) -> Option<usize> {
+        self.with(key, blocks, |cut| {
+            *cut.history
+                .get_or_insert_with(|| crate::quoted::history_block(blocks))
+        })
+    }
+
+    /// `shown_start` of a message's blocks, worked out once.
+    fn start(&self, key: &str, blocks: &[Block]) -> Option<std::rc::Rc<[Block]>> {
+        self.with(key, blocks, |cut| {
+            cut.start
+                .get_or_insert_with(|| shown_start(blocks).map(std::rc::Rc::from))
+                .clone()
+        })
+    }
+}
+
 /// The Brief's card: a 1px gradient frame (GPUI has no gradient strokes) round the raised
 /// card that holds `inner`. The writing help's card has it too (`ai_ui`).
 pub(super) fn brief_frame(t: &Theme, inner: Div) -> Div {
@@ -6075,6 +6198,70 @@ fn hidden(m: &Mail, revealed: bool) -> std::ops::Range<usize> {
         return 0..0;
     }
     start..end
+}
+
+/// The message a reply answers (`Composer::answers_at`), to write the reply under it
+/// (`Nimbra::reply_place`): its place in the conversation counted from the oldest, which
+/// stays as newer messages come, and its provider id and Message-ID, which find it again
+/// when one before it goes. Sample mail has neither: its place alone says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Answered {
+    pub(super) nth: usize,
+    pub(super) key: String,
+    pub(super) message_id: String,
+}
+
+impl Answered {
+    /// Its place in `mail`'s stack (`stack_order`), while it is still in the conversation.
+    fn place(&self, mail: &Mail) -> Option<usize> {
+        let len = mail.earlier.len();
+        if self.key.is_empty() && self.message_id.is_empty() {
+            return len.checked_sub(self.nth);
+        }
+        let is = |header: &Header| {
+            (!self.key.is_empty() && header.key == self.key)
+                || (!self.message_id.is_empty() && header.message_id == self.message_id)
+        };
+        (0..=len).find(|&place| match place {
+            0 => is(&mail.header),
+            k => is(&mail.earlier[k - 1].header),
+        })
+    }
+}
+
+/// Where in `mail`'s stack (`stack_order`) a reply to `answered` is written: under that
+/// message when it is an earlier one, open and shown (not folded, nor behind the hidden
+/// messages' line), and not the one the stack ends with. `None` docks it under the
+/// conversation, as a reply to the latest message always is, and one to a message that
+/// has gone from it.
+fn reply_place_in(
+    mail: &Mail,
+    answered: &Answered,
+    newest_first: bool,
+    revealed: bool,
+) -> Option<usize> {
+    let place = answered.place(mail)?;
+    let earlier = mail.earlier.get(place.checked_sub(1)?)?;
+    let last = if newest_first { mail.earlier.len() } else { 0 };
+    let shown = earlier.expanded && !hidden(mail, revealed).contains(&(place - 1));
+    (place != last && shown).then_some(place)
+}
+
+impl Nimbra {
+    /// Where in `mail`'s stack (`stack_order`) the reply docked in the main window's reading
+    /// pane is written (`reply_place_in`); `None` docks it under the conversation.
+    pub(super) fn reply_place(&self, mail: &Mail) -> Option<usize> {
+        if self.compose_host.is_some() {
+            return None;
+        }
+        let composer = self.compose.as_ref().filter(|_| self.compose_docked())?;
+        reply_place_in(
+            mail,
+            composer.answers_at.as_ref()?,
+            self.settings.newest_first,
+            self.revealed.contains(&self.thread_key(mail)),
+        )
+    }
 }
 
 /// Opens and folds `mail`'s earlier messages as noted for its `thread`, by their place.
@@ -7025,6 +7212,55 @@ mod tests {
     }
 
     #[test]
+    fn a_messages_cuts_are_worked_out_once_and_again_when_its_text_changes() {
+        let cuts = TextCuts::default();
+        let long = rich::from_text(vec!["l".repeat(SHOWN_CHARS + 10)]);
+        let first = cuts.start("m1", &long).unwrap();
+        let again = cuts.start("m1", &long).unwrap();
+        assert!(
+            std::rc::Rc::ptr_eq(&first, &again),
+            "kept, not copied again"
+        );
+        let reply = rich::from_text(vec![
+            "Sounds good.".into(),
+            "On Mon, 1 Dec 2026 at 10:00, Ana <ana@example.com> wrote:".into(),
+            "> Lunch?".into(),
+        ]);
+        let history = crate::quoted::history_block(&reply);
+        assert!(history.is_some());
+        assert_eq!(cuts.history("m2", &reply), history);
+        assert_eq!(cuts.history("m2", &reply), history);
+        // The same message with other text (read again): worked out from that text.
+        let plain = rich::from_text(vec!["Sounds good.".into()]);
+        assert_eq!(cuts.history("m2", &plain), None);
+        assert!(cuts.start("m1", &plain).is_none());
+        // Changed in place, as other blocks could later lie where these were: the same
+        // place, count and length, other text.
+        let mut edited = reply.clone();
+        let was = cuts.history("m3", &edited);
+        edited[1].text = "x".repeat(edited[1].text.len());
+        let now = crate::quoted::history_block(&edited);
+        assert_ne!(now, was);
+        assert_eq!(cuts.history("m3", &edited), now);
+    }
+
+    #[test]
+    fn past_its_most_text_cuts_lets_the_first_message_go_not_all() {
+        let cuts = TextCuts::default();
+        let long = rich::from_text(vec!["l".repeat(SHOWN_CHARS + 10)]);
+        let first = cuts.start("m0", &long).unwrap();
+        let kept = cuts.start("m1", &long).unwrap();
+        for i in 2..=TEXT_CUTS {
+            cuts.start(&format!("m{i}"), &long);
+        }
+        let again = |key: &str, was: &std::rc::Rc<[Block]>| {
+            std::rc::Rc::ptr_eq(&cuts.start(key, &long).unwrap(), was)
+        };
+        assert!(again("m1", &kept), "the others stay");
+        assert!(!again("m0", &first), "the first went");
+    }
+
+    #[test]
     fn a_long_log_shows_its_start_up_to_a_whole_line() {
         // One paragraph of many lines, as a server's log is: cut at a line's end.
         let line = format!("{}\n", "x".repeat(99));
@@ -7243,6 +7479,98 @@ mod tests {
         assert_eq!(hidden(&m, false), 3..5);
         m.earlier[3].expanded = true;
         assert_eq!(hidden(&m, false), 0..0);
+    }
+
+    #[test]
+    fn a_reply_is_written_under_the_earlier_message_it_answers() {
+        // The sample's first conversation: the latest and two earlier messages (`earlier` is
+        // newest first), none of which has a provider id or a Message-ID.
+        let mut m = crate::data::inbox().remove(0);
+        assert_eq!(m.earlier.len(), 2);
+        let at = |nth: usize| Answered {
+            nth,
+            ..Default::default()
+        };
+        let latest = at(2);
+        let middle = at(1);
+        let oldest = at(0);
+        // A reply to the latest docks under the conversation, as it always has, in either
+        // order.
+        assert_eq!(reply_place_in(&m, &latest, false, false), None);
+        assert_eq!(reply_place_in(&m, &latest, true, false), None);
+        // A folded one keeps it there too.
+        assert_eq!(reply_place_in(&m, &middle, false, false), None);
+        // Opened, it is written under it.
+        for e in m.earlier.iter_mut() {
+            e.expanded = true;
+        }
+        assert_eq!(reply_place_in(&m, &middle, false, false), Some(1));
+        assert_eq!(reply_place_in(&m, &middle, true, false), Some(1));
+        assert_eq!(reply_place_in(&m, &oldest, false, false), Some(2));
+        // The latest first, the stack ends with the oldest: under it is under the
+        // conversation.
+        assert_eq!(reply_place_in(&m, &oldest, true, false), None);
+        // Its place counts from the oldest: a newer message coming leaves it under the same.
+        let newer = m.earlier[0].clone();
+        m.earlier.insert(0, newer);
+        assert_eq!(reply_place_in(&m, &middle, false, false), Some(2));
+        assert_eq!(reply_place_in(&m, &latest, false, false), Some(1));
+
+        // Real mail is found by its provider id or its Message-ID, wherever it is now.
+        let mut m = crate::data::inbox().remove(0);
+        m.header.key = "c".into();
+        m.earlier[0].header.key = "b".into();
+        m.earlier[1].header.message_id = "<a@example.com>".into();
+        for e in m.earlier.iter_mut() {
+            e.expanded = true;
+        }
+        let b = Answered {
+            nth: 1,
+            key: "b".into(),
+            ..Default::default()
+        };
+        let a = Answered {
+            nth: 0,
+            message_id: "<a@example.com>".into(),
+            ..Default::default()
+        };
+        let c = Answered {
+            nth: 2,
+            key: "c".into(),
+            ..Default::default()
+        };
+        assert_eq!(reply_place_in(&m, &b, false, false), Some(1));
+        assert_eq!(reply_place_in(&m, &a, false, false), Some(2));
+        assert_eq!(reply_place_in(&m, &c, false, false), None);
+        // The oldest deleted, the one answered is still found, now the oldest.
+        m.earlier.remove(1);
+        assert_eq!(reply_place_in(&m, &b, false, false), Some(1));
+        // The one answered deleted, or never in this conversation: under the conversation.
+        assert_eq!(reply_place_in(&m, &a, false, false), None);
+        m.earlier.remove(0);
+        assert_eq!(reply_place_in(&m, &b, false, false), None);
+
+        // Behind the line of hidden messages, under the conversation until they are shown.
+        let mut m = crate::data::inbox().remove(0);
+        m.earlier = m
+            .earlier
+            .iter()
+            .cycle()
+            .take(6)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into();
+        assert_eq!(hidden(&m, false), 1..5);
+        let third = at(2);
+        assert_eq!(reply_place_in(&m, &third, false, false), None);
+        // Shown, it is still folded until opened.
+        assert_eq!(reply_place_in(&m, &third, false, true), None);
+        m.earlier[3].expanded = true;
+        assert_eq!(reply_place_in(&m, &third, false, true), Some(4));
+        m.earlier[0].expanded = true;
+        // The one before the latest is never hidden.
+        let before_latest = at(5);
+        assert_eq!(reply_place_in(&m, &before_latest, false, false), Some(1));
     }
 
     #[test]

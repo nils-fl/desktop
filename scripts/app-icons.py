@@ -17,7 +17,7 @@ and each alternate as <key>.png (1024 px, square, opaque). The alternates' pictu
 not kept in the repository: without --import only the default is rendered again.
 
 Rendering needs Xcode's Icon Composer (ictool) and ImageMagick. It writes:
-  assets/app-icons/<key>.png, nimbra.png, nimbra-dark.png   the Dock pictures (512 px, the
+  assets/app-icons/<key>.png (nimbra-light, nimbra-dark too)  the Dock pictures (512 px, the
                                                             icon 412 px, the Dock's margin)
   assets/app-icon.png, app-icon-dark.png                    Settings › About (192 px)
   assets/windows/nimbra.ico                                 Windows (16 to 256 px)
@@ -247,7 +247,7 @@ def main():
     (BASE / "Assets/flap-mark.svg").write_text(flap_svg())
     (BASE / "icon.json").write_text(json.dumps(default_document(), indent=2) + "\n")
 
-    render(BASE, OUT / "nimbra.png", SIZE, BODY)
+    render(BASE, OUT / "nimbra-light.png", SIZE, BODY)
     render(BASE, OUT / "nimbra-dark.png", SIZE, BODY, "Dark")
     with tempfile.TemporaryDirectory() as scratch:
         scratch = Path(scratch)

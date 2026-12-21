@@ -236,7 +236,9 @@ settings-text-size-named = 文字大小：{ $size }
 settings-text-size-back-to-default = 恢复默认
 
 # The app icons' names (Settings › Appearance › App Icon).
-settings-app-icon-nimbra = Nimbra
+settings-app-icon-nimbra = 自动
+settings-app-icon-nimbra-light = Nimbra 浅色
+settings-app-icon-nimbra-dark = Nimbra 深色
 settings-app-icon-daybreak = 破晓
 settings-app-icon-borealis = 极光
 settings-app-icon-ember = 余烬

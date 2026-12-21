@@ -400,7 +400,7 @@ pub(super) struct SettingsWindow {
     /// The window's device pixels per screen point, for pictures made to its pixels.
     scale: f32,
     /// The app icons' thumbnails being made, for the appearance and pixels asked.
-    thumbs_making: Option<(bool, u32)>,
+    thumbs_making: Option<u32>,
     /// Each list field's place in the window (left, bottom, width), by the choice's id.
     choice_anchors: std::cell::RefCell<HashMap<&'static str, ChoiceAnchor>>,
     /// The "Send new messages from" field's place in the window, as `sig_anchor`.
@@ -2268,8 +2268,46 @@ fn row_with(t: &Theme, label: AnyElement, detail: &str, control: impl IntoElemen
 /// The narrowest a row's text gets beside its control before the control goes under it.
 const ROW_TEXT_MIN: f32 = 240.;
 
-/// An on/off switch.
-pub(super) fn switch(t: &Theme, on: bool) -> Div {
+/// An on/off switch whose knob slides across, and whose colour fades, as it flips. `id`
+/// names it for its whole life.
+///
+/// The slide starts when the switch is clicked (or pressed from the keyboard, which GPUI
+/// turns into a click), not when it is drawn the other way: a switch whose setting changed
+/// while it wasn't shown, or one first drawn on opening Settings or a page, never slides.
+/// Nothing is kept once a slide is over, and the window redraws only while one moves.
+pub(super) fn switch(t: &Theme, id: impl Into<gpui::ElementId>, on: bool) -> Stateful<Div> {
+    let id = id.into();
+    let (at, sliding) = knob(&id, on, Instant::now());
+    let clicked = id.clone();
+    let track = switch_at(t, at)
+        .id(id)
+        // Added before the caller's own click handler, which flips the setting.
+        .on_click(move |_, _, _| {
+            if !crate::system::reduces_motion() {
+                flipped(clicked.clone(), on, Instant::now());
+            }
+        });
+    if !sliding {
+        return track;
+    }
+    track.child(
+        gpui::canvas(
+            |_, _, _| (),
+            |_, _, window, _| window.request_animation_frame(),
+        )
+        .absolute()
+        .size_0(),
+    )
+}
+
+/// An on/off switch as it rests, for a row's card while it is dragged, or one that can't
+/// be flipped.
+pub(super) fn still_switch(t: &Theme, on: bool) -> Div {
+    switch_at(t, f32::from(u8::from(on)))
+}
+
+/// An on/off switch `at` of the way from off (0) to on (1).
+fn switch_at(t: &Theme, at: f32) -> Div {
     div()
         .flex()
         .flex_none()
@@ -2282,14 +2320,16 @@ pub(super) fn switch(t: &Theme, on: bool) -> Div {
         .border_1()
         .rounded_full()
         .cursor_pointer()
-        .when(on, |d| {
-            d.justify_end()
-                .bg(t.violet)
-                .border_color(gpui::transparent_black())
+        // Its opacity too: the off track is a faint wash, the on one solid violet.
+        .bg(Hsla {
+            a: t.hover.a + (t.violet.a - t.hover.a) * at,
+            ..crate::theme::mixed(t.hover, t.violet, at)
         })
-        .when(!on, |d| d.bg(t.hover).border_color(t.border_strong))
+        .border_color(t.border_strong.opacity(1. - at))
         .child(
             div()
+                // The track's inside (32) less the knob.
+                .ml(dp(15. * at))
                 .size(dp(17.))
                 .rounded_full()
                 .bg(gpui::white())
@@ -2297,6 +2337,72 @@ pub(super) fn switch(t: &Theme, on: bool) -> Div {
                 .shadow(vec![shadow(c(0x000000, 0.25), 0., 2., 0.)]),
         )
 }
+
+/// A switch's knob on its way from `from` (0 off, 1 on) to `to`, since it was clicked.
+struct Slide {
+    from: f32,
+    to: bool,
+    since: Instant,
+}
+
+impl Slide {
+    fn progress(&self, now: Instant) -> f32 {
+        (now.saturating_duration_since(self.since).as_secs_f32() / SLIDE_TIME.as_secs_f32()).min(1.)
+    }
+
+    fn done(&self, now: Instant) -> bool {
+        self.progress(now) >= 1.
+    }
+
+    /// Where the knob is at `now`.
+    fn at(&self, now: Instant) -> f32 {
+        let to = f32::from(u8::from(self.to));
+        self.from + (to - self.from) * gpui::ease_in_out(self.progress(now))
+    }
+}
+
+/// A switch drawn `on` at `now`: where its knob is, 0 (off) to 1 (on), and whether it is
+/// still sliding. Slides that are over are dropped, so only those of the last
+/// `SLIDE_TIME` are ever kept.
+fn knob(id: &gpui::ElementId, on: bool, now: Instant) -> (f32, bool) {
+    let rest = f32::from(u8::from(on));
+    SLIDES.with_borrow_mut(|slides| {
+        slides.retain(|_, slide| !slide.done(now));
+        match slides.get(id) {
+            // Clicked, and the setting has flipped: on its way there.
+            Some(slide) if slide.to == on => (slide.at(now), true),
+            // None, or the click hasn't flipped it (yet, or at all): where it is.
+            _ => (rest, false),
+        }
+    })
+}
+
+/// The switch `id`, drawn `on`, was clicked at `now`: its knob heads the other way from
+/// where it is, mid-slide included.
+fn flipped(id: gpui::ElementId, on: bool, now: Instant) {
+    SLIDES.with_borrow_mut(|slides| {
+        slides.retain(|_, slide| !slide.done(now));
+        let from = match slides.get(&id) {
+            Some(slide) if slide.to == on => slide.at(now),
+            _ => f32::from(u8::from(on)),
+        };
+        slides.insert(
+            id,
+            Slide {
+                from,
+                to: !on,
+                since: now,
+            },
+        );
+    });
+}
+
+thread_local! {
+    /// The switches sliding now, by id.
+    static SLIDES: std::cell::RefCell<HashMap<gpui::ElementId, Slide>> = Default::default();
+}
+
+const SLIDE_TIME: std::time::Duration = std::time::Duration::from_millis(180);
 
 impl SettingsWindow {
     /// Dynamic lists (addresses, mailboxes, etc.) have a stable search target
@@ -2380,8 +2486,7 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
         flip: impl Fn(&mut Nimbra) + 'static,
     ) -> Stateful<Div> {
-        switch(t, on)
-            .id(id)
+        switch(t, id, on)
             .stop(self.stops.get(id, cx).tab_stop(true).round(10.5), t)
             .on_click(cx.listener(move |this, _, _, cx| this.set(cx, |n| flip(n))))
     }
@@ -2394,8 +2499,7 @@ impl SettingsWindow {
         on: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        switch(t, on)
-            .id(id)
+        switch(t, id, on)
             .stop(self.stops.get(id, cx).tab_stop(false).round(10.5), t)
             .opacity(0.45)
             .cursor_default()
@@ -2411,8 +2515,7 @@ impl SettingsWindow {
         flip: fn(&mut ListLook),
     ) -> AnyElement {
         self.setting_row(t, setting, |id| {
-            switch(t, on)
-                .id(id)
+            switch(t, id, on)
                 .stop(self.stops.get(id, cx).round(10.5), t)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.owner.update(cx, |n, cx| {
@@ -2691,8 +2794,7 @@ impl SettingsWindow {
                 available = |_| crate::system::can_open_at_login()
             ),
             |id| {
-                switch(t, login)
-                    .id(id)
+                switch(t, id, login)
                     .stop(self.stops.get(id, cx).round(10.5), t)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.owner.update(cx, |n, cx| {
@@ -2802,8 +2904,7 @@ impl SettingsWindow {
             t,
             &tray.label(),
             &tray_detail,
-            switch(t, kept)
-                .id(tray.id)
+            switch(t, tray.id, kept)
                 .stop(self.stops.get(tray.id, cx).round(10.5), t)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     crate::tray::set_kept_in_tray(!kept);
@@ -3437,7 +3538,7 @@ impl SettingsWindow {
                                     .flex_none()
                                     .items_center()
                                     .gap(dp(4.))
-                                    .child(switch(&t, on).mr(dp(4.)))
+                                    .child(still_switch(&t, on).mr(dp(4.)))
                                     .child(
                                         div()
                                             .flex()
@@ -3669,8 +3770,7 @@ impl SettingsWindow {
                     // On or off: off, it is not checked and the main window leaves it out.
                     .when(several, |d| {
                         d.child(
-                            switch(t, on)
-                                .id(("account-on", i))
+                            switch(t, ("account-on", i), on)
                                 .mr(dp(4.))
                                 .when(last_on, |d| {
                                     d.opacity(0.5).cursor_default().tooltip(tip(
@@ -4350,8 +4450,7 @@ impl SettingsWindow {
                 keywords = ["threads", "threading"]
             ),
             |id| {
-                switch(t, conversations)
-                    .id(id)
+                switch(t, id, conversations)
                     .stop(self.stops.get(id, cx).round(10.5), t)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.owner
@@ -4371,8 +4470,7 @@ impl SettingsWindow {
                 keywords = ["scrollbars"]
             ),
             |id| {
-                switch(t, scrollbars)
-                    .id(id)
+                switch(t, id, scrollbars)
                     .stop(self.stops.get(id, cx).round(10.5), t)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         crate::scrollbars::set_shown(!scrollbars);
@@ -4636,7 +4734,7 @@ impl SettingsWindow {
                     t,
                     &title,
                     &t!("settings-sidebar-inbox-stays"),
-                    switch(t, true).opacity(0.4),
+                    still_switch(t, true).opacity(0.4),
                 ));
                 continue;
             }
@@ -5114,14 +5212,13 @@ impl SettingsWindow {
         let name_width = ((self.room - GAP * (per - 1) as f32) / per as f32).max(24.);
         // The thumbnails are made at the pixels they take, so none is drawn scaled.
         let pixels = (crate::app_icon::THUMB * crate::ui::zoom() * self.scale).round() as u32;
-        let dark = t.dark;
         let missing = crate::app_icon::CHOICES
             .iter()
-            .any(|c| c.thumbnail(dark, pixels).is_none());
-        if missing && self.thumbs_making != Some((dark, pixels)) {
-            self.thumbs_making = Some((dark, pixels));
+            .any(|c| c.thumbnail(pixels).is_none());
+        if missing && self.thumbs_making != Some(pixels) {
+            self.thumbs_making = Some(pixels);
             cx.spawn(async move |this, cx| {
-                cx.background_spawn(async move { crate::app_icon::make_thumbnails(dark, pixels) })
+                cx.background_spawn(async move { crate::app_icon::make_thumbnails(pixels) })
                     .await;
                 this.update(cx, |_, cx| cx.notify()).ok();
             })
@@ -5130,7 +5227,7 @@ impl SettingsWindow {
         let mut tile = |at: usize, choice: &'static crate::app_icon::Choice| {
             let on = choice.key == current;
             // Its room stays empty for the moment its thumbnail is being made.
-            let picture = match choice.thumbnail(dark, pixels) {
+            let picture = match choice.thumbnail(pixels) {
                 Some(thumb) => gpui::img(thumb)
                     .size(dp(crate::app_icon::THUMB))
                     .into_any_element(),
@@ -5140,8 +5237,9 @@ impl SettingsWindow {
             div()
                 .id(("app-icon", at))
                 .stop(self.stops.get(("app-icon", at), cx), t)
-                .flex_1()
-                .min_w(dp(0.))
+                // A fixed width, so a short last row lines up with the full ones.
+                .flex_none()
+                .w(dp(name_width))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -5218,8 +5316,7 @@ impl SettingsWindow {
         } else {
             state.detail.as_str()
         };
-        let control = switch(t, state.on)
-            .id("apple-contacts-switch")
+        let control = switch(t, "apple-contacts-switch", state.on)
             .stop(self.stops.get("apple-contacts-switch", cx).round(10.5), t)
             .when(inert, |d| d.cursor_default())
             .when(!inert, |d| {
@@ -5352,7 +5449,7 @@ impl SettingsWindow {
                             .flex_none()
                             .items_center()
                             .gap(dp(10.))
-                            .child(switch(&t, on))
+                            .child(still_switch(&t, on))
                             .child(div().p(dp(6.)).child(icon("grip", 16., t.text3)));
                         row(&t, &label, &detail, control)
                     })
@@ -5368,8 +5465,7 @@ impl SettingsWindow {
                     .items_center()
                     .gap(dp(10.))
                     .child(
-                        switch(t, setting.enabled)
-                            .id(("picture-source", i))
+                        switch(t, ("picture-source", i), setting.enabled)
                             .stop(self.stops.get(source_setting.id, cx).round(10.5), t)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let flip = flip.clone();
@@ -6043,8 +6139,7 @@ impl SettingsWindow {
             .muted_accounts
             .contains(&account);
         let id = ("mute-account", index);
-        switch(t, muted)
-            .id(id)
+        switch(t, id, muted)
             .stop(self.stops.get(id, cx).round(10.5), t)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.set(cx, |n| {
@@ -9136,8 +9231,7 @@ impl SettingsWindow {
             )
             .label(),
             detail,
-            switch(t, on)
-                .id("notify")
+            switch(t, "notify", on)
                 .stop(self.stops.get("notify", cx).round(10.5), t)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set(cx, |n| n.settings.notifications = !n.settings.notifications);
@@ -9279,8 +9373,7 @@ impl SettingsWindow {
             } else {
                 &blocked
             },
-            switch(t, badge)
-                .id("dock-badge")
+            switch(t, "dock-badge", badge)
                 .stop(self.stops.get("dock-badge", cx).round(10.5), t)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set_badge(cx, |n| n.settings.dock_badge = !n.settings.dock_badge)
@@ -9402,8 +9495,7 @@ impl SettingsWindow {
                             t,
                             name,
                             "",
-                            switch(t, counted)
-                                .id(key)
+                            switch(t, key, counted)
                                 .debug_selector(move || format!("badge-space-{i}"))
                                 .stop(self.stops.get(key, cx).round(10.5), t)
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -9425,8 +9517,7 @@ impl SettingsWindow {
                             t,
                             name,
                             &detail,
-                            switch(t, counted)
-                                .id(("badge-space", i))
+                            switch(t, ("badge-space", i), counted)
                                 .debug_selector(move || format!("badge-space-{i}"))
                                 .opacity(0.45)
                                 .cursor_default(),
@@ -9488,8 +9579,7 @@ impl SettingsWindow {
                         t,
                         &name,
                         &t!("settings-spaces-count", n = count),
-                        switch(t, muted)
-                            .id(key)
+                        switch(t, key, muted)
                             .debug_selector(move || format!("mute-space-{i}"))
                             .stop(self.stops.get(key, cx).round(10.5), t)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -11654,6 +11744,64 @@ fn preview_block(t: &Theme, block: &Block) -> AnyElement {
 #[cfg(test)]
 #[path = "settings_window_tests.rs"]
 mod window_tests;
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    fn kept() -> usize {
+        SLIDES.with_borrow(|slides| slides.len())
+    }
+
+    #[test]
+    fn a_switch_first_drawn_rests_and_keeps_nothing() {
+        let now = Instant::now();
+        let id = gpui::ElementId::from("first");
+        assert_eq!(knob(&id, true, now), (1., false));
+        assert_eq!(knob(&id, false, now), (0., false));
+        assert_eq!(kept(), 0);
+    }
+
+    #[test]
+    fn a_clicked_switch_slides_and_is_dropped_when_done() {
+        let now = Instant::now();
+        let id = gpui::ElementId::from("clicked");
+        flipped(id.clone(), false, now);
+        // Drawn before the setting flips: still where it was.
+        assert_eq!(knob(&id, false, now), (0., false));
+        assert_eq!(knob(&id, true, now), (0., true));
+        let (half, sliding) = knob(&id, true, now + SLIDE_TIME / 2);
+        assert!(sliding);
+        assert!((half - 0.5).abs() < 0.01, "{half}");
+        assert_eq!(knob(&id, true, now + SLIDE_TIME), (1., false));
+        assert_eq!(kept(), 0);
+    }
+
+    #[test]
+    fn a_click_that_flips_nothing_is_dropped_too() {
+        let now = Instant::now();
+        let id = gpui::ElementId::from("refused");
+        flipped(id.clone(), true, now);
+        assert_eq!(knob(&id, true, now), (1., false));
+        assert_eq!(kept(), 1);
+        assert_eq!(knob(&id, true, now + SLIDE_TIME), (1., false));
+        assert_eq!(kept(), 0);
+    }
+
+    #[test]
+    fn a_second_click_mid_slide_turns_back_from_where_the_knob_is() {
+        let now = Instant::now();
+        let id = gpui::ElementId::from("twice");
+        flipped(id.clone(), false, now);
+        let mid = now + SLIDE_TIME / 2;
+        let (at, _) = knob(&id, true, mid);
+        flipped(id.clone(), true, mid);
+        let (back, sliding) = knob(&id, false, mid);
+        assert!(sliding);
+        assert!((back - at).abs() < 0.001);
+        assert_eq!(knob(&id, false, mid + SLIDE_TIME), (0., false));
+    }
+}
 
 #[cfg(test)]
 mod provider_tests {
