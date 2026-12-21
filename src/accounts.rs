@@ -489,6 +489,7 @@ impl Nimbra {
             false,
             |_| false,
             |m| m.account.clone().unwrap_or_else(|| id.clone()),
+            |a| spaces::in_shown_space(&self.settings, a),
         );
         if !self.hidden_drafts.is_empty() {
             mails.retain(|m| {
@@ -1554,6 +1555,7 @@ impl Nimbra {
             true,
             |m| key_of(m).is_some_and(|key| cleared.contains(&key)),
             |m| m.account.clone().unwrap_or_else(|| shown.clone()),
+            |a| spaces::in_shown_space(&self.settings, a),
         );
         // Rows made up for new drafts give way to Gmail's own once it lists them.
         self.drop_made_up_listed(&mut fresh);
@@ -2161,12 +2163,8 @@ impl Nimbra {
         if account == self.account_id || !self.others.contains_key(account) {
             return;
         }
-        if let Some(store) = self.other_stores.get(account)
-            && let Some(mut saved) = store.load::<Saved>("meta")
-        {
-            saved.labels = listed.clone();
-            store.save_soon("meta", saved);
-        }
+        let kept = listed.clone();
+        self.change_kept_labels(account, move |labels| *labels = kept);
         self.account_labels.insert(account.to_string(), listed);
         self.labels_whole.insert(account.to_string());
         self.merge_every_labels();

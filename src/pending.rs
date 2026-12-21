@@ -86,7 +86,9 @@ impl Pending {
     /// screen (`account_of` says each row's). `listed`: freshly listed by the server, so a
     /// change it already shows is no longer kept. `remove`: threads that left are taken
     /// out, but for those `keep` holds: the list on screen keeps its own (they stay in it,
-    /// cleared, for Undo).
+    /// cleared, for Undo). Every account's mailboxes take only the changes of the accounts
+    /// `in_space` holds for (the Space shown's): another Space's never show in them.
+    #[allow(clippy::too_many_arguments)]
     pub fn apply(
         &mut self,
         view: View,
@@ -95,6 +97,7 @@ impl Pending {
         listed: bool,
         keep: impl Fn(&Mail) -> bool,
         account_of: impl Fn(&Mail) -> String,
+        in_space: impl Fn(&str) -> bool,
     ) {
         self.entries.retain(|_, e| e.at.elapsed() < KEPT);
         if self.entries.is_empty() {
@@ -105,7 +108,14 @@ impl Pending {
         let mut ours: Vec<(&Key, &Entry)> = self
             .entries
             .iter()
-            .filter(|((v, account, _), _)| *v == base && (every || account == shown))
+            .filter(|((v, account, _), _)| {
+                *v == base
+                    && if every {
+                        in_space(account)
+                    } else {
+                        account == shown
+                    }
+            })
             .collect();
         if ours.is_empty() {
             return;
@@ -264,6 +274,37 @@ mod tests {
     }
 
     #[test]
+    fn every_accounts_mailbox_takes_only_the_changes_of_the_space_shown() {
+        let mut pending = Pending::default();
+        pending.add(View::Inbox, "a", &mail("t1", 10));
+        pending.add(View::Inbox, "other", &mail("t2", 20));
+        let whose = |m: &Mail| m.account.clone().unwrap_or_else(|| "a".into());
+        let mut every = Vec::new();
+        pending.apply(
+            View::ALL_INBOXES,
+            "a",
+            &mut every,
+            false,
+            |_| false,
+            whose,
+            |account| account == "a",
+        );
+        assert_eq!(ids(&every), ["t1"]);
+        // Kept for its own Space's, until a listing there agrees.
+        let mut theirs = Vec::new();
+        pending.apply(
+            View::ALL_INBOXES,
+            "other",
+            &mut theirs,
+            false,
+            |_| false,
+            whose,
+            |account| account == "other",
+        );
+        assert_eq!(ids(&theirs), ["t2"]);
+    }
+
+    #[test]
     fn a_draft_moved_to_another_thread_is_pending_under_that_one() {
         let mut pending = Pending::default();
         pending.add(View::Drafts, "a", &mail("t1", 10));
@@ -283,14 +324,31 @@ mod tests {
             false,
             |_| false,
             whose,
+            |_| true,
         );
         assert_eq!(ids(&list), ["t1", "t2"]);
         assert_eq!(list[0].account.as_deref(), Some("b"));
         assert_eq!(list[1].account.as_deref(), Some("a"));
         // Once a listing agrees, nothing is kept for it.
         let mut listed = vec![mail("t2", 10)];
-        pending.apply(View::Drafts, "a", &mut listed, true, |_| false, whose);
-        pending.apply(View::Drafts, "a", &mut listed, true, |_| false, whose);
+        pending.apply(
+            View::Drafts,
+            "a",
+            &mut listed,
+            true,
+            |_| false,
+            whose,
+            |_| true,
+        );
+        pending.apply(
+            View::Drafts,
+            "a",
+            &mut listed,
+            true,
+            |_| false,
+            whose,
+            |_| true,
+        );
         assert_eq!(ids(&listed), ["t2"]);
         assert!(pending.entries.keys().all(|(_, account, _)| account == "b"));
     }
@@ -336,11 +394,27 @@ mod tests {
         let account = |_: &Mail| "a".to_string();
         // A stale listing: the starred one goes in by its date, the other comes out.
         let mut shown = vec![mail("t9", 90), mail("t3", 30), mail("t1", 10)];
-        pending.apply(View::Starred, "a", &mut shown, false, |_| false, account);
+        pending.apply(
+            View::Starred,
+            "a",
+            &mut shown,
+            false,
+            |_| false,
+            account,
+            |_| true,
+        );
         assert_eq!(ids(&shown), ["t3", "t2", "t1"]);
         // Another mailbox, and another account's Starred, are left alone.
         let mut inbox = vec![mail("t9", 90)];
-        pending.apply(View::Inbox, "a", &mut inbox, false, |_| false, account);
+        pending.apply(
+            View::Inbox,
+            "a",
+            &mut inbox,
+            false,
+            |_| false,
+            account,
+            |_| true,
+        );
         assert_eq!(ids(&inbox), ["t9"]);
         let mut other = vec![mail("t9", 90)];
         pending.apply(
@@ -350,16 +424,33 @@ mod tests {
             false,
             |_| false,
             |_| "b".to_string(),
+            |_| true,
         );
         assert_eq!(ids(&other), ["t9"]);
         // A fresh listing that shows both: nothing is kept any more.
         let mut listed = vec![mail("t2", 20)];
-        pending.apply(View::Starred, "a", &mut listed, true, |_| false, account);
+        pending.apply(
+            View::Starred,
+            "a",
+            &mut listed,
+            true,
+            |_| false,
+            account,
+            |_| true,
+        );
         assert!(pending.entries.is_empty());
         // The list on screen keeps its own leavers: a removal is only agreed with there.
         pending.remove(View::Inbox, "a", "t5");
         let mut on_screen = vec![mail("t5", 50)];
-        pending.apply(View::Inbox, "a", &mut on_screen, true, |_| true, account);
+        pending.apply(
+            View::Inbox,
+            "a",
+            &mut on_screen,
+            true,
+            |_| true,
+            account,
+            |_| true,
+        );
         assert_eq!(ids(&on_screen), ["t5"]);
         // A thread that left elsewhere (trashed from one account's Drafts) is not in a
         // stale listing of every account's Drafts, nor in that account's own.
@@ -375,16 +466,33 @@ mod tests {
             true,
             |_| false,
             whose,
+            |_| true,
         );
         assert_eq!(ids(&every), ["d3"]);
         let mut own = vec![mail("d2", 20), mail("d1", 10)];
-        pending.apply(View::Drafts, "a", &mut own, false, |_| false, account);
+        pending.apply(
+            View::Drafts,
+            "a",
+            &mut own,
+            false,
+            |_| false,
+            account,
+            |_| true,
+        );
         assert!(own.is_empty());
         // Undone: forgotten, so they show again.
         pending.forget(View::Drafts, "a", "d1");
         pending.forget(View::Drafts, "a", "d2");
         let mut back = vec![mail("d2", 20), mail("d1", 10)];
-        pending.apply(View::Drafts, "a", &mut back, false, |_| false, account);
+        pending.apply(
+            View::Drafts,
+            "a",
+            &mut back,
+            false,
+            |_| false,
+            account,
+            |_| true,
+        );
         assert_eq!(ids(&back), ["d2", "d1"]);
         pending.clear();
         // Starred again after being unstarred: only the last change counts.
@@ -408,6 +516,7 @@ mod tests {
             false,
             |_| false,
             |_| "a".into(),
+            |_| true,
         );
         assert_eq!(ids(&trash), ["n9", "t5", "t2", "n2", "m2", "t1", "n1"]);
     }
