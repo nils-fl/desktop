@@ -1052,6 +1052,8 @@ pub struct Nimbra {
     pruned: HashMap<ThreadKey, Vec<(View, Mail)>>,
     /// The height of an open earlier message as last laid out, by thread and place.
     fold_heights: reading::FoldHeights,
+    /// What the reader works out of each message's text, kept between redraws.
+    text_cuts: reading::TextCuts,
     /// A folded message's line, as last laid out: where one opens from and folds to.
     fold_line: std::rc::Rc<std::cell::Cell<f32>>,
     /// A message opening or folding, for the emails under it (`reading::FoldLead`).
@@ -2418,6 +2420,7 @@ impl Nimbra {
             saved_drafts: HashMap::new(),
             pruned: HashMap::new(),
             fold_heights: Default::default(),
+            text_cuts: Default::default(),
             fold_line: std::rc::Rc::new(std::cell::Cell::new(53.)),
             fold_lead: Default::default(),
             opened_elsewhere: HashMap::new(),

@@ -5507,7 +5507,7 @@ impl Nimbra {
             None => {
                 // A long message (a log sent as text) shows its start, and the rest on asking.
                 let start = (!self.whole_shown.contains(&key))
-                    .then(|| shown_start(blocks))
+                    .then(|| self.text_cuts.start(&key, blocks))
                     .flatten();
                 let show_whole = start.is_some().then(|| {
                     let key = key.clone();
@@ -5538,7 +5538,7 @@ impl Nimbra {
                         show_whole,
                     ));
                 }
-                match crate::quoted::history_block(blocks) {
+                match self.text_cuts.history(&key, blocks) {
                     Some(cut) => (
                         body(&blocks[..cut], index * BLOCK_IDS),
                         Some(shown.then(|| body(&blocks[cut..], index * BLOCK_IDS + cut))),
@@ -6017,6 +6017,76 @@ pub(super) type FoldLead = std::rc::Rc<std::cell::Cell<Option<(f32, f32)>>>;
 /// Open earlier messages' heights as last laid out, by thread and place.
 pub(super) type FoldHeights =
     std::cell::RefCell<HashMap<(ThreadKey, usize), std::rc::Rc<std::cell::Cell<f32>>>>;
+
+/// What the reader works out of a message's text once, not on every redraw (each frame of
+/// a scroll redraws the conversation): where its quoted history starts
+/// (`quoted::history_block`, which reads it line by line) and, for a long message, the
+/// start it shows (`shown_start`, a copy of up to `SHOWN_CHARS`). By message key
+/// (`mail_views::message_key`), with the text it was worked out from, so a message whose
+/// text changed is worked out again.
+#[derive(Default)]
+pub(super) struct TextCuts(std::cell::RefCell<HashMap<String, TextCut>>);
+
+/// The most messages `TextCuts` keeps; past it, it starts over.
+const TEXT_CUTS: usize = 256;
+
+struct TextCut {
+    of: TextOf,
+    history: Option<Option<usize>>,
+    start: Option<Option<std::rc::Rc<[Block]>>>,
+}
+
+/// Which text a cut was worked out from: where its blocks are, how many, and how long
+/// their text is. A message's blocks are shared, not copied, while it stays the same.
+#[derive(Clone, Copy, PartialEq)]
+struct TextOf(usize, usize, usize);
+
+impl TextOf {
+    fn of(blocks: &[Block]) -> Self {
+        let length = blocks.iter().map(|block| block.text.len()).sum();
+        TextOf(blocks.as_ptr() as usize, blocks.len(), length)
+    }
+}
+
+impl TextCuts {
+    fn with<R>(&self, key: &str, blocks: &[Block], f: impl FnOnce(&mut TextCut) -> R) -> R {
+        let of = TextOf::of(blocks);
+        let mut cuts = self.0.borrow_mut();
+        if cuts.len() >= TEXT_CUTS && !cuts.contains_key(key) {
+            cuts.clear();
+        }
+        let cut = cuts.entry(key.to_string()).or_insert(TextCut {
+            of,
+            history: None,
+            start: None,
+        });
+        if cut.of != of {
+            *cut = TextCut {
+                of,
+                history: None,
+                start: None,
+            };
+        }
+        f(cut)
+    }
+
+    /// `quoted::history_block` of a message's blocks, worked out once.
+    fn history(&self, key: &str, blocks: &[Block]) -> Option<usize> {
+        self.with(key, blocks, |cut| {
+            *cut.history
+                .get_or_insert_with(|| crate::quoted::history_block(blocks))
+        })
+    }
+
+    /// `shown_start` of a message's blocks, worked out once.
+    fn start(&self, key: &str, blocks: &[Block]) -> Option<std::rc::Rc<[Block]>> {
+        self.with(key, blocks, |cut| {
+            cut.start
+                .get_or_insert_with(|| shown_start(blocks).map(std::rc::Rc::from))
+                .clone()
+        })
+    }
+}
 
 /// The Brief's card: a 1px gradient frame (GPUI has no gradient strokes) round the raised
 /// card that holds `inner`. The writing help's card has it too (`ai_ui`).
@@ -7100,6 +7170,31 @@ mod tests {
         assert!(shown_start(&blocks).is_none());
         let exactly = rich::from_text(vec!["a".repeat(SHOWN_CHARS)]);
         assert!(shown_start(&exactly).is_none());
+    }
+
+    #[test]
+    fn a_messages_cuts_are_worked_out_once_and_again_when_its_text_changes() {
+        let cuts = TextCuts::default();
+        let long = rich::from_text(vec!["l".repeat(SHOWN_CHARS + 10)]);
+        let first = cuts.start("m1", &long).unwrap();
+        let again = cuts.start("m1", &long).unwrap();
+        assert!(
+            std::rc::Rc::ptr_eq(&first, &again),
+            "kept, not copied again"
+        );
+        let reply = rich::from_text(vec![
+            "Sounds good.".into(),
+            "On Mon, 1 Dec 2026 at 10:00, Ana <ana@example.com> wrote:".into(),
+            "> Lunch?".into(),
+        ]);
+        let history = crate::quoted::history_block(&reply);
+        assert!(history.is_some());
+        assert_eq!(cuts.history("m2", &reply), history);
+        assert_eq!(cuts.history("m2", &reply), history);
+        // The same message with other text (read again): worked out from that text.
+        let plain = rich::from_text(vec!["Sounds good.".into()]);
+        assert_eq!(cuts.history("m2", &plain), None);
+        assert!(cuts.start("m1", &plain).is_none());
     }
 
     #[test]
