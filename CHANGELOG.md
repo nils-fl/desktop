@@ -4,6 +4,7 @@
 
 ### Changed
 - **Lighter while mail loads.** Waiting for a loading line to show or go, Nimbra redrew the whole window on every frame; it now draws it again only at the moment the line changes, which saves power. Thanks, [nils-fl](https://github.com/nils-fl).
+- **Opening Nimbra with a large mailbox is smoother.** Downloading older mail now starts in the background, so the window no longer stalls while it gets ready. Thanks, [nils-fl](https://github.com/nils-fl).
 
 ### Fixed
 - Moving up through the email list with the arrow keys now stops each email right under the day heading pinned at the top, where the first email sits, instead of sliding it under the heading or its fade. Moving down leaves a small gap below it at the bottom, as the search results and Settings search do.
