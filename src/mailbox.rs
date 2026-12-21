@@ -395,6 +395,7 @@ impl Nimbra {
                 false,
                 |_| false,
                 |m| m.account.clone().unwrap_or_else(|| shown.clone()),
+                |a| spaces::in_shown_space(&self.settings, a),
             );
             // Discarded drafts, until a listing no longer has them.
             if !self.hidden_drafts.is_empty() {
@@ -1281,6 +1282,7 @@ impl Nimbra {
                 false,
                 |_| false,
                 |m| m.account.clone().unwrap_or_else(|| shown.clone()),
+                |a| spaces::in_shown_space(&self.settings, a),
             );
             if mails.is_empty() {
                 // Known to be empty, so checking it again needs no loading screen.
@@ -1577,14 +1579,22 @@ impl Nimbra {
             }
         }
         let shown = self.account_id.clone();
+        // Every account's mailboxes list only the Space shown's: another Space's new mail
+        // waits in `pending` for its own (`spaces::in_shown_space`).
+        let lists = |view: View| {
+            inbox_like(view)
+                && if view.is_every() {
+                    spaces::in_shown_space(&self.settings, account)
+                } else {
+                    account == shown
+                }
+        };
         // The lists kept in memory for a return, which a switch of account keeps too.
         let kept: Vec<View> = self
             .cache
             .keys()
             .copied()
-            .filter(|view| {
-                *view != self.mailbox && inbox_like(*view) && (view.is_every() || account == shown)
-            })
+            .filter(|view| *view != self.mailbox && lists(*view))
             .collect();
         for view in kept {
             if let Some(list) = self.cache.get_mut(&view) {
@@ -1595,10 +1605,11 @@ impl Nimbra {
                     false,
                     |_| false,
                     |m| m.account.clone().unwrap_or_else(|| shown.clone()),
+                    |a| spaces::in_shown_space(&self.settings, a),
                 );
             }
         }
-        let here = inbox_like(self.mailbox) && (self.mailbox.is_every() || account == shown);
+        let here = lists(self.mailbox);
         if !here || self.status != Status::Ready {
             return;
         }
@@ -1610,6 +1621,7 @@ impl Nimbra {
             false,
             |_| false,
             |m| m.account.clone().unwrap_or_else(|| shown.clone()),
+            |a| spaces::in_shown_space(&self.settings, a),
         );
         // Put in as a listing would be, without counting as one: what is kept in `pending`
         // stays until Gmail's own listing agrees, and a notice on screen stays up. A
