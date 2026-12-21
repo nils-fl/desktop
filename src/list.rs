@@ -6,6 +6,7 @@ use super::*;
 use crate::list_look::{Density, Separation, ZeroLook};
 use crate::when::Age;
 use nimbra_core::settings::RowButton;
+use std::rc::Rc;
 
 /// Pull-to-refresh distances, in points: where a release triggers a refresh, where the
 /// indicator rests while refreshing, and the distance the resistance is scaled to.
@@ -975,6 +976,7 @@ impl Nimbra {
         i: usize,
         striped: bool,
         start: Option<usize>,
+        picked_threads: Option<&Rc<[ThreadKey]>>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let m = &self.mails[i];
@@ -1253,7 +1255,7 @@ impl Nimbra {
             // Not with Swipe with the mouse on: pressing and moving swipes it instead.
             .when_some(
                 (!saving && !self.swipes.mouse)
-                    .then(|| self.dragged_threads(i, t.dark))
+                    .then(|| self.dragged_threads_with(i, t.dark, picked_threads))
                     .flatten(),
                 |d, dragged| {
                     d.on_drag(dragged, |dragged, grab, window, cx| {
@@ -1831,6 +1833,8 @@ impl Nimbra {
         let view_h = from_screen(self.list_scroll.bounds().size.height);
         // The row lit for Space (`space_start`), found once here, not for every row.
         let start = self.space_start_in(slots);
+        // What a picked row drags, worked out once here, not for every row.
+        let picked = (self.picked.len() >= 2).then(|| self.picked_threads());
         // It comes into view as it lights, once: not again each time it moves on.
         let lights = start.is_some() && !self.space_revealed.get();
         if start.is_none() {
@@ -1959,7 +1963,7 @@ impl Nimbra {
                             Slot::Header(age) => group(age).into_any_element(),
                             Slot::Row(i) => {
                                 let striped = separation == Separation::Stripes && striped[n];
-                                let row = self.row(t, i, striped, start, cx);
+                                let row = self.row(t, i, striped, start, picked.as_ref(), cx);
                                 self.swipe_row(t, i, row, window, cx)
                             }
                             // More is on its way: placeholder rows that breathe while the next

@@ -4,6 +4,7 @@
 //! (Move to). What they do is what the same keys and buttons do, with the same Undo.
 
 use super::*;
+use std::rc::Rc;
 
 /// The list's rows, as `glide::measure` keeps their sizes.
 pub(super) const ROWS: &str = "thread-rows";
@@ -15,8 +16,9 @@ const SMALL: (f32, f32) = (200., 30.);
 /// row picked up, as it looks, turning into a small card over the sidebar (and back).
 #[derive(Clone)]
 pub(super) struct DraggedThreads {
-    /// Found again by their threads at the drop: rows may have moved meanwhile.
-    pub(super) threads: Vec<ThreadKey>,
+    /// Found again by their threads at the drop: rows may have moved meanwhile. Shared by
+    /// every picked row's drag (`picked_threads`).
+    pub(super) threads: Rc<[ThreadKey]>,
     pub(super) title: String,
     /// The shared mailbox they are in (`labels::shared_group_of`), or `None` for the
     /// account's own mail: a label takes them only in the same one (`accepts`).
@@ -239,17 +241,34 @@ impl Nimbra {
     }
 
     /// What row `i` drags: the picked rows when it is one of them, else itself.
+    #[cfg(test)]
     pub(super) fn dragged_threads(&self, i: usize, dark: bool) -> Option<DraggedThreads> {
-        let mail = self.mails.get(i)?;
-        let rows = if self.picked.len() >= 2 && self.picked.contains(&i) {
-            self.targets()
-        } else {
-            vec![i]
-        };
-        let threads = rows
+        let picked = (self.picked.len() >= 2).then(|| self.picked_threads());
+        self.dragged_threads_with(i, dark, picked.as_ref())
+    }
+
+    /// The picked rows' threads, as a drag of one of them takes them: worked out once for
+    /// the whole list (`rows`), not again for each row it draws.
+    pub(super) fn picked_threads(&self) -> Rc<[ThreadKey]> {
+        self.targets()
             .iter()
             .filter_map(|&r| Some(self.thread_key(self.mails.get(r)?)))
-            .collect();
+            .collect()
+    }
+
+    /// `dragged_threads`, with the picked rows' threads (`picked_threads`) when two or more
+    /// are picked.
+    pub(super) fn dragged_threads_with(
+        &self,
+        i: usize,
+        dark: bool,
+        picked: Option<&Rc<[ThreadKey]>>,
+    ) -> Option<DraggedThreads> {
+        let mail = self.mails.get(i)?;
+        let threads = match picked {
+            Some(picked) if self.picked.contains(&i) => picked.clone(),
+            _ => Rc::from([self.thread_key(mail)]),
+        };
         // Across the window (no split) a row is as wide as the window: its card is the row
         // as it is beside the reading pane, so it stays a card under the pointer.
         let (text, size) = if self.no_split() {
@@ -295,11 +314,12 @@ impl Nimbra {
         if self.in_scheduled() {
             return;
         }
+        let visible: HashSet<usize> = self.visible().into_iter().collect();
         let rows: Vec<usize> = dragged
             .threads
             .iter()
             .filter_map(|(key, owner)| self.row_of(key, owner))
-            .filter(|i| self.visible().contains(i))
+            .filter(|i| visible.contains(i))
             .collect();
         if rows.is_empty() {
             self.list_changed(cx);
