@@ -2156,12 +2156,8 @@ impl Nimbra {
         if account == self.account_id || !self.others.contains_key(account) {
             return;
         }
-        if let Some(store) = self.other_stores.get(account)
-            && let Some(mut saved) = store.load::<Saved>("meta")
-        {
-            saved.labels = listed.clone();
-            store.save_soon("meta", saved);
-        }
+        let kept = listed.clone();
+        self.change_kept_labels(account, move |labels| *labels = kept);
         self.account_labels.insert(account.to_string(), listed);
         self.labels_whole.insert(account.to_string());
         self.merge_every_labels();

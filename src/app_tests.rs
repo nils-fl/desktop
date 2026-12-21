@@ -3957,3 +3957,36 @@ fn a_long_address_in_to_never_runs_under_reply_and_cc_bcc() {
         switch.left()
     );
 }
+
+#[test]
+fn another_accounts_labels_change_in_its_store_without_reading_it_here() {
+    let (work, home) = (
+        server_with("me@work.example", "w1"),
+        server_with("me@home.example", "h1"),
+    );
+    let travel = mail::Client::create_label(&*home, "Travel").expect("a label");
+    let mut app = gpui::TestAppContext::single();
+    let kept = travel.clone();
+    let (_one, ids, nimbra, cx) = launched_after(&mut app, &[work, home], |ids| {
+        left_on_all_inboxes(&ids[0]);
+        let store = crate::store::Store::open(&ids[1]).expect("its store");
+        let meta = nimbra_core::listing::Meta {
+            account: "me@home.example".to_string(),
+            labels: vec![kept],
+            ..Default::default()
+        };
+        store.save("meta", &meta).expect("its meta");
+    });
+    let trips = mail::Label {
+        name: "Trips".into(),
+        ..travel
+    };
+    nimbra.update(cx, |n, cx| n.relisted_elsewhere(&ids[1], vec![trips], cx));
+    cx.run_until_parked();
+    let store = crate::store::Store::open(&ids[1]).expect("its store");
+    let meta: nimbra_core::listing::Meta = store.load("meta").expect("still kept");
+    // Changed where it is kept: the rest of the record stays.
+    assert_eq!(meta.account, "me@home.example");
+    let names: Vec<_> = meta.labels.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["Trips"]);
+}
