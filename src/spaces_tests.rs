@@ -99,6 +99,33 @@ fn all_inboxes_lists_only_the_accounts_of_the_space_shown() {
 }
 
 #[test]
+fn new_mail_of_another_space_never_shows_in_the_space_shown() {
+    let servers = [
+        server_with("me@work.example", "w1"),
+        server_with("team@work.example", "w2"),
+        server_with("me@home.example", "h1"),
+    ];
+    let mut app = gpui::TestAppContext::single();
+    let (_one, ids, nimbra, cx, _, home) = launched_in_spaces_on(&mut app, &servers);
+    assert_eq!(sorted(&nimbra, cx), ["w1", "w2"]);
+    // Home's account gets new mail while Work's All inboxes is on screen.
+    let news = Fake::thread("h2", &["INBOX", "UNREAD"], 9_000);
+    servers[2].add(news.clone());
+    nimbra.update(cx, |n, cx| {
+        n.arrived(&ids[2], vec![Mail::from_summary(news)], cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(sorted(&nimbra, cx), ["w1", "w2"]);
+    // Nor once All inboxes is listed again, while the arrival is still pending.
+    nimbra.update(cx, |n, cx| n.refresh(cx));
+    cx.run_until_parked();
+    assert_eq!(sorted(&nimbra, cx), ["w1", "w2"]);
+    // Home shows it.
+    switch(&nimbra, cx, &home);
+    assert_eq!(sorted(&nimbra, cx), ["h1", "h2*"]);
+}
+
+#[test]
 fn switching_keeps_every_account_connected_and_counted() {
     let mut app = gpui::TestAppContext::single();
     let (_one, ids, nimbra, cx, _, home) = launched_in_spaces(&mut app);

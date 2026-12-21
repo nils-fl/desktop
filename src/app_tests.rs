@@ -2950,6 +2950,7 @@ fn trash_from_pending(nimbra: &mut Nimbra) -> Vec<Mail> {
         false,
         |_| false,
         |m| m.account.clone().unwrap_or_else(|| shown.clone()),
+        |_| true,
     );
     trash
 }
@@ -4016,4 +4017,62 @@ fn another_accounts_labels_change_in_its_store_without_reading_it_here() {
     assert_eq!(meta.account, "queued@home.example");
     let names: Vec<_> = meta.labels.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(names, ["Trips"]);
+}
+
+#[test]
+fn a_fill_is_started_off_the_window_and_tended_once_it_runs() {
+    let now = chrono::Utc::now().timestamp_millis();
+    let fake = Fake::new("me@example.com");
+    fake.add(Fake::thread("t1", &["INBOX"], now - 60_000));
+    let mut app = gpui::TestAppContext::single();
+    let (_one, _ids, nimbra, cx) = launched_with(&mut app, std::slice::from_ref(&fake));
+    cx.run_until_parked();
+    nimbra.update(cx, |n, cx| {
+        let account = n.account_id.clone();
+        assert!(n.fill_ready, "a mailbox was checked from the kept mail");
+        assert!(n.fills.contains_key(&account), "started at launch");
+        // Let go (as `refill` does), and tended again: started in the background, once.
+        n.fills.remove(&account);
+        n.tend_fills(cx);
+        n.tend_fills(cx);
+        assert!(
+            !n.fills.contains_key(&account),
+            "not on the window's thread"
+        );
+        assert!(n.fills_starting.contains(&account));
+    });
+    cx.run_until_parked();
+    nimbra.update(cx, |n, cx| {
+        let account = n.account_id.clone();
+        assert!(n.fills.contains_key(&account), "taken in once started");
+        assert!(n.fills_starting.is_empty());
+        assert!(
+            !n.fills[&account].progress().paused,
+            "let go on once taken in: nothing is loading or cooling"
+        );
+        // Started held, so it fetches nothing before the window knows whether it may.
+        let client = n.client_for(Some(&account)).expect("its connection");
+        let db = n.db_of(&account).expect("its store");
+        let held = Nimbra::started_held(
+            nimbra_core::mailstore::Backfill::start,
+            client,
+            db,
+            nimbra_core::mailstore::Pace::default(),
+        )
+        .expect("started");
+        assert!(held.progress().paused, "held until tended");
+        drop(held);
+        // Started while a page loads: still held once taken in.
+        n.loading_more = true;
+        n.fills.remove(&account);
+        n.tend_fills(cx);
+    });
+    cx.run_until_parked();
+    nimbra.update(cx, |n, cx| {
+        let account = n.account_id.clone();
+        assert!(n.fills[&account].progress().paused, "busy: held");
+        n.loading_more = false;
+        n.tend_fills(cx);
+        assert!(!n.fills[&account].progress().paused, "no longer busy");
+    });
 }

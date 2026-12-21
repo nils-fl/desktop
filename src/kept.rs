@@ -597,10 +597,10 @@ impl Nimbra {
             } else {
                 Pace::default()
             };
-            let fill = self
-                .fills
-                .entry(account)
-                .or_insert_with(|| start(client, db, pace));
+            let Some(fill) = self.fills.get(&account) else {
+                self.start_fill(account, start, client, db, pace, cx);
+                continue;
+            };
             if busy || cooling {
                 fill.pause();
             } else {
@@ -608,6 +608,69 @@ impl Nimbra {
             }
         }
         self.watch_fills(cx);
+    }
+
+    /// Starts an account's fill in the background: starting reads how far it is from the
+    /// store, which waits for the writes queued before it (at launch, the first sync's),
+    /// so the window never does. Once started it is tended as the others, unless the
+    /// account's store was closed or opened again meanwhile.
+    fn start_fill(
+        &mut self,
+        account: String,
+        start: fn(Arc<mail::Client>, Arc<MailStore>, Pace) -> Backfill,
+        client: Arc<mail::Client>,
+        db: Arc<MailStore>,
+        pace: Pace,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.fills_starting.insert(account.clone()) {
+            return;
+        }
+        let opened = db.clone();
+        let started = cx
+            .background_executor()
+            .spawn(async move { Self::started_held(start, client, db, pace) });
+        cx.spawn(async move |this, cx| {
+            let fill = started.await;
+            // A fill not wanted any more is dropped here, which stops it.
+            this.update(cx, |this, cx| {
+                this.fills_starting.remove(&account);
+                // One that could not start is tried again at the next `tend_fills`.
+                let Some(fill) = fill else {
+                    return;
+                };
+                let same = this
+                    .dbs
+                    .get(&account)
+                    .is_some_and(|db| Arc::ptr_eq(db, &opened));
+                if same && !this.fills.contains_key(&account) {
+                    this.fills.insert(account, fill);
+                }
+                // Lets it go on unless busy or cooling; or, its store opened again
+                // meanwhile, starts the new store's (it was turned away while this one
+                // was starting).
+                this.tend_fills(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A fill started and held at once, so it fetches nothing until `tend_fills` lets it
+    /// go on: the window may have turned busy, or the server cooling, while it started.
+    /// `None` if starting it panicked, so the account is not left starting for good.
+    pub(super) fn started_held(
+        start: fn(Arc<mail::Client>, Arc<MailStore>, Pace) -> Backfill,
+        client: Arc<mail::Client>,
+        db: Arc<MailStore>,
+        pace: Pace,
+    ) -> Option<Backfill> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let fill = start(client, db, pace);
+            fill.pause();
+            fill
+        }))
+        .ok()
     }
 
     /// `tend_fills`, once lists of messages were just kept for `accounts` (`refills`: the
