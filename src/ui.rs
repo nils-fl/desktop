@@ -952,9 +952,17 @@ pub fn redraw_at<V: 'static>(
     {
         return;
     }
-    let wait = at.saturating_duration_since(now);
     let task = cx.spawn(async move |this, cx| {
-        cx.background_executor().timer(wait).await;
+        // Not before `at`, even when a timer wakes a little early: drawn sooner, the line
+        // would ask for the same moment, and this timer (spent) would stay set for it. The
+        // executor's clock is `Instant::now` in the app (tests move it on their own).
+        loop {
+            let wait = at.saturating_duration_since(cx.background_executor().now());
+            if wait.is_zero() {
+                break;
+            }
+            cx.background_executor().timer(wait).await;
+        }
         this.update(cx, |_, cx| cx.notify()).ok();
     });
     *timer = Some((at, task));
