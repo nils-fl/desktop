@@ -1583,8 +1583,22 @@ impl Nimbra {
             |m| self.thread_key(m),
             |m| m.timestamp_ms,
         );
+        // The open conversation as the reader shows it, should it be listed anew below.
+        let open = self
+            .mails
+            .get(self.selected)
+            .filter(|m| m.loaded && !self.reader_waits())
+            .cloned();
         self.mails = crate::data::merge(&self.mails, relisted.list);
         let now = |row: usize| relisted.moved.get(row).copied().flatten();
+        // Listed with another preview (an IMAP check has a longer one) or a new message, it
+        // has no content until `load_selected` below has read it: the reader shows what it
+        // had meanwhile, where it went blank.
+        if let Some(open) = open
+            && now(self.selected).is_some_and(|row| !self.mails[row].loaded)
+        {
+            self.held = Some(open);
+        }
         for &position in relisted.back.iter().rev() {
             self.forget_cleared(position, cx);
         }

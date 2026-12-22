@@ -851,6 +851,10 @@ impl Nimbra {
                             updates.len()
                         );
                         if updates.is_empty() {
+                            // Still to be read again, that having failed (`held`).
+                            if this.held.is_some() {
+                                this.load_selected(cx);
+                            }
                             this.persist(cx);
                             this.prefetch(cx);
                             this.keep_up(cx);

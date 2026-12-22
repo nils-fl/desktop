@@ -4721,3 +4721,184 @@ fn the_welcome_and_add_account_fit_a_narrow_tile() {
         "{button:?} in {sheet:?}"
     );
 }
+
+/// The app on an account whose thread "t1" is open with its content, that row listed again
+/// with another preview, as an IMAP check lists it once the server's longer one came.
+fn open_and_listed_anew<'a>(
+    app: &'a mut gpui::TestAppContext,
+    fake: &Arc<Fake>,
+) -> (
+    OneApp,
+    Entity<Nimbra>,
+    Vec<crate::data::Mail>,
+    &'a mut gpui::VisualTestContext,
+) {
+    let (one, _ids, nimbra, cx) = launched_with(app, std::slice::from_ref(fake));
+    cx.run_until_parked();
+    let fresh = nimbra.update(cx, |n, cx| {
+        n.selected = 0;
+        n.open_selected(cx);
+        n.mails.clone()
+    });
+    cx.run_until_parked();
+    let mut fresh = fresh;
+    nimbra.read_with(cx, |n, _| {
+        assert_eq!(n.mails[0].id.as_deref(), Some("t1"));
+        assert!(n.mails[0].loaded && !n.mails[0].body.is_empty());
+    });
+    for mail in &mut fresh {
+        mail.loaded = false;
+        mail.body = Default::default();
+        mail.html = None;
+    }
+    fresh[0].snippet = "A longer preview of the same message".into();
+    (one, nimbra, fresh, cx)
+}
+
+/// Whether the reader draws the open conversation's content, and what its row has.
+fn drawn_and_row(nimbra: &mut Nimbra) -> (bool, bool) {
+    let row = nimbra.mails[0].loaded;
+    let drawn = nimbra.with_held(|n| n.mails[0].loaded && !n.mails[0].body.is_empty());
+    assert_eq!(nimbra.mails[0].loaded, row, "only while it draws");
+    (drawn, row)
+}
+
+#[test]
+fn an_open_conversation_stays_while_it_is_read_again() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let now = chrono::Utc::now().timestamp_millis();
+    let fake = Fake::new("me@example.com");
+    fake.add(Fake::thread("t1", &["INBOX"], now - 60_000));
+    fake.add(Fake::thread("t2", &["INBOX"], now - 120_000));
+    let mut app = gpui::TestAppContext::single();
+    let (_one, nimbra, fresh, cx) = open_and_listed_anew(&mut app, &fake);
+    let before = fake.downloaded.load(SeqCst);
+    nimbra.update(cx, |n, cx| {
+        n.install(fresh.clone(), cx);
+        assert_eq!(n.mails[0].snippet, fresh[0].snippet);
+        assert_eq!(
+            drawn_and_row(n),
+            (true, false),
+            "shown, and still to be read"
+        );
+    });
+    cx.run_until_parked();
+    assert!(fake.downloaded.load(SeqCst) > before, "read again");
+    nimbra.update(cx, |n, _| {
+        assert_eq!(drawn_and_row(n), (true, true));
+        assert!(n.held.is_none(), "the old content is let go");
+    });
+}
+
+#[test]
+fn an_open_conversation_that_could_not_be_read_again_stays_and_is_asked_for_later() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let now = chrono::Utc::now().timestamp_millis();
+    let fake = Fake::new("me@example.com");
+    fake.add(Fake::thread("t1", &["INBOX"], now - 60_000));
+    fake.add(Fake::thread("t2", &["INBOX"], now - 120_000));
+    let mut app = gpui::TestAppContext::single();
+    let (_one, nimbra, fresh, cx) = open_and_listed_anew(&mut app, &fake);
+    fake.offline.store(true, SeqCst);
+    nimbra.update(cx, |n, cx| n.install(fresh, cx));
+    cx.run_until_parked();
+    nimbra.update(cx, |n, _| assert_eq!(drawn_and_row(n), (true, false)));
+    // Back online, with nothing new at the next check.
+    fake.offline.store(false, SeqCst);
+    nimbra.update(cx, |n, cx| n.refresh(cx));
+    cx.run_until_parked();
+    nimbra.update(cx, |n, _| assert_eq!(drawn_and_row(n), (true, true)));
+}
+
+#[test]
+fn an_open_draft_saved_elsewhere_does_not_keep_its_old_text() {
+    let now = chrono::Utc::now().timestamp_millis();
+    let fake = Fake::new("me@example.com");
+    fake.add(Fake::thread("t1", &["INBOX"], now - 60_000));
+    let mut app = gpui::TestAppContext::single();
+    let (_one, nimbra, mut fresh, cx) = open_and_listed_anew(&mut app, &fake);
+    fresh[0].labels.push("DRAFT".into());
+    nimbra.update(cx, |n, cx| {
+        n.install(fresh, cx);
+        assert_eq!(drawn_and_row(n), (false, false));
+    });
+}
+
+#[test]
+fn what_is_clicked_in_a_conversation_read_again_is_about_what_it_shows() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let now = chrono::Utc::now().timestamp_millis();
+    let fake = Fake::new("me@example.com");
+    for (k, message) in ["a", "b", "c"].into_iter().enumerate() {
+        fake.add_message("t1", message, &["INBOX"], now - 60_000 + k as i64 * 1_000);
+    }
+    let mut app = gpui::TestAppContext::single();
+    let (_one, nimbra, fresh, cx) = open_and_listed_anew(&mut app, &fake);
+    let asked = |fake: &Fake| {
+        let trash = |(_, change): &(String, String)| change.contains("rash");
+        fake.asked().iter().filter(|a| trash(a)).count()
+    };
+    fake.offline.store(true, SeqCst);
+    nimbra.update(cx, |n, cx| {
+        let had: Vec<_> = (0..4)
+            .map(|at| n.message_header_at(at).map(|h| h.key))
+            .collect();
+        n.install(fresh, cx);
+        assert!(!n.mails[0].loaded);
+        // Its messages are found as before.
+        let has: Vec<_> = (0..4)
+            .map(|at| n.message_header_at(at).map(|h| h.key))
+            .collect();
+        assert_eq!(has, had);
+        assert!(has[2].is_some() && has[3].is_none());
+        // Deleting one never takes the conversation with it.
+        n.delete_message(0, cx);
+        assert!(n.notice.is_some());
+        assert!(!n.done[0] && n.mails.len() == 1);
+    });
+    cx.run_until_parked();
+    assert_eq!(asked(&fake), 0);
+    // A reply answers the message shown.
+    nimbra.update(cx, |n, cx| {
+        let key = n.message_header_at(0).expect("the latest").key;
+        let mail = n.open_mail().expect("open").into_owned();
+        assert!(mail.loaded && mail.header.key == key);
+        n.open_compose(ComposeKind::Reply, cx);
+        let answers = n.compose.as_ref().and_then(|c| c.answered.as_ref());
+        assert_eq!(answers.map(|m| m.header.key.clone()), Some(key));
+    });
+}
+
+#[test]
+fn a_message_menu_left_open_acts_on_its_message_once_a_newer_one_comes() {
+    let now = chrono::Utc::now().timestamp_millis();
+    let fake = Fake::new("me@example.com");
+    for (k, message) in ["a", "b"].into_iter().enumerate() {
+        fake.add_message("t1", message, &["INBOX"], now - 60_000 + k as i64 * 1_000);
+    }
+    let mut app = gpui::TestAppContext::single();
+    let (_one, nimbra, mut fresh, cx) = open_and_listed_anew(&mut app, &fake);
+    let key = |n: &Nimbra, at: usize| n.message_header_at(at).map(|h| h.key);
+    // The menu of the latest, opened while the conversation is read again.
+    fake.add_message("t1", "c", &["INBOX"], now);
+    fresh[0].thread = Some("3".into());
+    let meant = cx.update(|window, cx| {
+        nimbra.update(cx, |n, cx| {
+            n.install(fresh, cx);
+            n.toggle_menu(Menu::Message(0), window, cx);
+            key(n, 0).expect("the latest shown")
+        })
+    });
+    cx.run_until_parked();
+    nimbra.read_with(cx, |n, _| {
+        assert!(n.mails[0].loaded);
+        assert_ne!(key(n, 0).as_ref(), Some(&meant), "a newer one came");
+        let at = n.menu_message_at(0).expect("still there");
+        assert_eq!(key(n, at), Some(meant.clone()));
+    });
+    // One no longer there: nothing else in its place.
+    nimbra.update(cx, |n, _| {
+        n.menu_message = Some("gone".into());
+        assert_eq!(n.menu_message_at(0), None);
+    });
+}

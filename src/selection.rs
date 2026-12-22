@@ -378,10 +378,10 @@ impl Nimbra {
     /// ⌘C in the main window's reader: the text picked in the reader, or else what is
     /// selected in the email shown in its original formatting.
     pub(super) fn copy_reader_selection(&mut self, cx: &mut Context<Self>) {
-        if let (Some(place), Some(mail)) = (self.main_place(), self.mails.get(self.selected))
+        if let (Some(place), Some(mail)) = (self.main_place(), self.open_mail())
             && self.selection_in(&place).is_some()
         {
-            let mail = mail.clone();
+            let mail = mail.into_owned();
             self.copy_selection(&place, &mail, cx);
             return;
         }

@@ -2149,7 +2149,9 @@ impl MenuPopup {
         *picked = hex.clone();
         self.owner
             .update(cx, |owner, cx| {
-                owner.set_avatar_color(at, hex.as_deref(), cx)
+                if let Some(at) = owner.menu_message_at(at) {
+                    owner.set_avatar_color(at, hex.as_deref(), cx);
+                }
             })
             .ok();
         cx.notify();
@@ -2748,6 +2750,12 @@ impl Nimbra {
             Menu::Row(index) => Some(self.meant_for(&self.row_menu_rows(index))),
             Menu::Labels | Menu::MoveTo | Menu::More | Menu::Message(_) => {
                 Some(self.meant_for(&self.targets()))
+            }
+            _ => None,
+        };
+        self.menu_message = match menu {
+            Menu::Message(at) | Menu::AvatarColor(at) => {
+                self.message_header_at(at).map(|header| header.key)
             }
             _ => None,
         };
@@ -3782,7 +3790,7 @@ impl Nimbra {
             }
             return items;
         }
-        let html = self.mails.get(self.selected).is_some_and(|m| m.has_html());
+        let html = self.open_mail().is_some_and(|m| m.has_html());
         let draft = self.mailbox.base() == View::Drafts && !demo;
         let mut items = Vec::new();
         // First, where there is an original to show (not a draft, not plain text): the
@@ -3796,11 +3804,11 @@ impl Nimbra {
             items.push((MoreAction::ToggleOriginal, "eye", label));
         }
         // In the reader, where the conversation has images: hiding or showing them there.
-        if let Some(mail) = self.mails.get(self.selected)
+        if let Some(mail) = self.open_mail()
             && !self.original_on()
-            && super::reading::has_images(mail)
+            && super::reading::has_images(&mail)
         {
-            let label = if self.reader_images_shown(&self.original_thread(mail)) {
+            let label = if self.reader_images_shown(&self.original_thread(&mail)) {
                 t!("reading-hide-images")
             } else {
                 t!("reading-show-images")
@@ -3928,8 +3936,9 @@ impl Nimbra {
         if !demo && mail::is_address(&address) && !self.shown_owns(&address) {
             let name = short(header.from.label(), 32);
             let blocked = self.sender_blocked(self.selected)
-                && mail
-                    .header
+                && self
+                    .message_header_at(0)
+                    .unwrap_or_default()
                     .from
                     .address
                     .trim()
@@ -4066,6 +4075,13 @@ impl Nimbra {
         {
             return;
         }
+        let menu = match menu {
+            Menu::Message(at) => match self.menu_message_at(at) {
+                Some(at) => Menu::Message(at),
+                None => return self.list_changed(cx),
+            },
+            menu => menu,
+        };
         match (menu, index) {
             // From several accounts, the menu only said to pick from one.
             (Menu::Labels, _) if self.targets_account().is_none() => {}

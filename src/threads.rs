@@ -1046,11 +1046,23 @@ impl Nimbra {
     /// The header of the open conversation's message at `at`, its place in the reader: 0
     /// the latest, k + 1 is `earlier[k]`.
     pub(super) fn message_header_at(&self, at: usize) -> Option<crate::data::Header> {
-        let mail = self.mails.get(self.selected)?;
+        let mail = self.open_mail()?;
         match at {
             0 => Some(mail.header.clone()),
             k => mail.earlier.get(k - 1).map(|e| e.header.clone()),
         }
+    }
+
+    /// Where the message the open menu is for is now, opened when it was at `at`: `None`
+    /// once it is no longer in the conversation. Sample mail has no keys: where it was.
+    pub(super) fn menu_message_at(&self, at: usize) -> Option<usize> {
+        let Some(key) = self.menu_message.as_deref().filter(|key| !key.is_empty()) else {
+            return Some(at);
+        };
+        let mail = self.open_mail()?;
+        std::iter::once(&mail.header)
+            .chain(mail.earlier.iter().map(|e| &e.header))
+            .position(|header| header.key == key)
     }
 
     /// That message's key among the web views (`mail_views::message_key`).
@@ -1065,7 +1077,7 @@ impl Nimbra {
 
     /// Whether that message has HTML: an email of its own design.
     pub(super) fn message_html_at(&self, at: usize) -> bool {
-        self.mails.get(self.selected).is_some_and(|mail| match at {
+        self.open_mail().is_some_and(|mail| match at {
             0 => mail.html.is_some(),
             k => mail.earlier.get(k - 1).is_some_and(|e| e.html.is_some()),
         })
@@ -1109,7 +1121,17 @@ impl Nimbra {
         let Some(mail) = self.mails.get(index) else {
             return;
         };
-        if mail.earlier.is_empty() || mail::is_message_row(mail.id.as_deref().unwrap_or("")) {
+        let alone = mail::is_message_row(mail.id.as_deref().unwrap_or(""));
+        // Its row has no messages while it is read again (`held`), which is not a
+        // conversation of one: that has no count, and is shown with no others.
+        let others =
+            mail.thread.is_some() || self.open_mail().is_some_and(|m| !m.earlier.is_empty());
+        if !alone && !mail.loaded && others {
+            self.notice = Some(t!("reading-still-loading"));
+            cx.notify();
+            return;
+        }
+        if alone || mail.earlier.is_empty() {
             return self.trash(cx);
         }
         let Some(header) = self.message_header_at(at) else {
@@ -1125,7 +1147,10 @@ impl Nimbra {
     /// A deleted message's own Restore: back where it was, among the others.
     pub(super) fn restore_message(&mut self, at: usize, cx: &mut Context<Self>) {
         if let Some(header) = self.message_header_at(at) {
-            self.bin_message(self.selected, &header.key, mail::Change::Untrash, cx);
+            if !self.bin_message(self.selected, &header.key, mail::Change::Untrash, cx) {
+                // Its row has no messages while it is read again (`held`).
+                self.notice = Some(t!("reading-still-loading"));
+            }
             cx.notify();
         }
     }
@@ -1216,7 +1241,8 @@ impl Nimbra {
             return;
         };
         let ids: Option<Vec<String>> = (0..=at).map(|k| self.message_change_id(k)).collect();
-        match ids.filter(|_| at < mail.earlier.len()) {
+        let earlier = self.open_mail().map_or(0, |shown| shown.earlier.len());
+        match ids.filter(|_| at < earlier) {
             Some(ids) => {
                 let account = self.account_of(mail).to_string();
                 if let Some(client) = self.client_at(index) {
@@ -1249,13 +1275,14 @@ impl Nimbra {
     /// A message's own Forward as attachment: that message as it arrived, attached to a
     /// new one (in a message window, written there).
     pub(super) fn forward_message_as_attachment(&mut self, at: usize, cx: &mut Context<Self>) {
-        let Some(mail) = self.mails.get(self.selected) else {
+        let Some(mail) = self.open_mail() else {
             return;
         };
         let source = match at {
-            0 => Some(Source::latest(mail)),
-            k => Source::earlier(mail, k - 1),
+            0 => Some(Source::latest(&mail)),
+            k => Source::earlier(&mail, k - 1),
         };
+        drop(mail);
         let kind = ComposeKind::ForwardAsAttachment;
         match self
             .more_from

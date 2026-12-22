@@ -167,6 +167,17 @@ pub fn merge(cached: &[Mail], fresh: Vec<Mail>) -> Vec<Mail> {
     nimbra_core::listing::merge(cached, fresh)
 }
 
+/// `now`, a thread listed anew without its messages, with those `old` holds of it (`merge`
+/// leaves them out once the preview or the message count is another): what the reader shows
+/// until they are read again. Its labels and unread mark are as listed now.
+pub fn with_messages_of(old: &Mail, now: &Mail) -> Option<Mail> {
+    let mut as_before = now.clone();
+    as_before.snippet = old.snippet.clone();
+    as_before.thread = old.thread.clone();
+    as_before.timestamp_ms = old.timestamp_ms;
+    merge(std::slice::from_ref(old), vec![as_before]).pop()
+}
+
 /// Whether a thread has a draft in it (Gmail's DRAFT label on the thread).
 pub fn has_draft(mail: &Mail) -> bool {
     mail.labels.iter().any(|label| label == "DRAFT")

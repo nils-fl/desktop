@@ -1135,10 +1135,9 @@ impl Nimbra {
         }
         self.leave_sidebar(cx);
         let source = self
-            .mails
-            .get(self.selected)
+            .open_mail()
             .filter(|_| !self.visible().is_empty())
-            .map(Source::latest);
+            .map(|mail| Source::latest(&mail));
         self.open_compose_from(kind, source, cx);
     }
 
@@ -1360,9 +1359,8 @@ impl Nimbra {
     /// it, or written in it, scrolled to (`reply_place`).
     fn show_docked(&mut self) {
         let inline = self
-            .mails
-            .get(self.selected)
-            .and_then(|m| self.reply_place(m))
+            .open_mail()
+            .and_then(|m| self.reply_place(&m))
             .is_some();
         match &self.compose {
             Some(composer) if inline => composer.reveal.set(true),

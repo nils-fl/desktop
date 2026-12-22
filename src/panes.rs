@@ -154,7 +154,7 @@ fn reader(nimbra: &mut Nimbra, _: &mut Window, cx: &mut Context<Nimbra>) -> AnyE
     } else if nimbra.reader_waits() {
         nimbra.idle_pane(&t).into_any_element()
     } else {
-        nimbra.reading(&t, cx).into_any_element()
+        nimbra.with_held(|nimbra| nimbra.reading(&t, cx).into_any_element())
     }
 }
 

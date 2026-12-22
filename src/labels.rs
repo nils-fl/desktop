@@ -2334,8 +2334,9 @@ impl Nimbra {
         if !mail::is_address(&address) {
             return refuse(self, &t!("labels-block-open-first"), cx);
         }
-        let latest = mail
-            .header
+        let latest = self
+            .message_header_at(0)
+            .unwrap_or_default()
             .from
             .address
             .trim()
