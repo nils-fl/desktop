@@ -1576,7 +1576,8 @@ impl Render for UndoToast {
                             .children(queue.as_ref().and_then(|toast| toast.cancel).map(|job| {
                                 button(&t, ButtonKind::Ghost, &t!("queue-cancel"), None)
                                     .id("queue-toast-cancel")
-                                    .mr(dp(-10.))
+                                    // Against Undo when it follows; otherwise at the edge.
+                                    .when(shows_undo, |b| b.mr(dp(-10.)))
                                     .press_soft()
                                     .text_color(t.text2)
                                     .on_hover(|hovered, _, _| {

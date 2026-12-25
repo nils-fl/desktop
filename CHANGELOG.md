@@ -5,6 +5,8 @@
 ### Fixed
 
 - **A bank's tax number is no longer shown as a verification code.** Emails from OTP Bank could show the Verification code card with the company number from their footer, as the bank's name was read as "one-time password". Real codes still show.
+- **Cancel stays inside the progress pill.** While many emails were being marked as read or starred, the Cancel button stuck out past the pill's edge. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- **The Draft label on an open message is no longer cut off.** When there was little room beside the sender's name, only part of the label showed. The name now fades out in front of it, and in a very narrow window the label shrinks to its icon.
 - **Nimbra stays where it is when an assistant starts.** With Let assistants use Nimbra off and its window closed, an assistant set up to use Nimbra opened the window and put it in front of what you were doing, each time it started. Thanks, [nils-fl](https://github.com/nils-fl).
 
 ## [0.1.86] - 2026-12-25

@@ -3719,7 +3719,7 @@ impl Nimbra {
                                         attached(&e.header),
                                         &when,
                                         turn,
-                                        state_chip(t, &e.header, m.listed_in),
+                                        state_chip(t, &e.header, m.listed_in, true),
                                     )
                                     .px(dp(across));
                                     if !e.expanded {
@@ -4346,9 +4346,20 @@ impl Nimbra {
                             .flex_1()
                             .min_w(dp(0.))
                             // Name and address shrink (the address first) rather than run
-                            // under the buttons beside them.
-                            .child(
-                                div()
+                            // under the buttons beside them. Before a chip (a draft's, or a
+                            // deleted message's) they fade out instead, so it is always whole.
+                            .child({
+                                // Only its icon where the word would leave the name no room.
+                                let worded = state_word(header, mail.listed_in).is_none_or(
+                                    |(_, word, _)| {
+                                        let room =
+                                            self.address_room.borrow().get(&room_at).copied();
+                                        room.is_none_or(|room| chip_worded(&word, room, cx))
+                                    },
+                                );
+                                let chip = state_chip(t, header, mail.listed_in, worded);
+                                let chipped = chip.is_some();
+                                let words = div()
                                     .flex()
                                     .items_center()
                                     .h(dp(HEADER_LINE))
@@ -4372,8 +4383,13 @@ impl Nimbra {
                                                 t.violet.opacity(0.3),
                                             ))
                                             .flex_shrink_0()
-                                            .max_w(relative(0.7))
-                                            .truncate()
+                                            .map(|d| {
+                                                if chipped {
+                                                    d.whitespace_nowrap()
+                                                } else {
+                                                    d.max_w(relative(0.7)).truncate()
+                                                }
+                                            })
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(styled)
                                     })
@@ -4382,31 +4398,28 @@ impl Nimbra {
                                         &header.security,
                                         index,
                                     ))
-                                    .when(header.from.address.is_empty(), |d| {
-                                        d.children(state_chip(t, header, mail.listed_in))
+                                    .when(chipped && !header.from.address.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .flex_none()
+                                                .whitespace_nowrap()
+                                                .child(meta(header.from.address.clone(), t.text3)),
+                                        )
                                     })
-                                    .when(!header.from.address.is_empty(), |d| {
+                                    .when(!chipped && !header.from.address.is_empty(), |d| {
                                         d.child(
                                             // Cut to fit with "…": GPUI's own truncation lays
                                             // the text out before the row has its width, and
                                             // crops it. The width is the one it had when last
                                             // drawn (see `address_room`).
                                             {
-                                                let rooms = self.address_room.clone();
                                                 let key = room_at.clone();
-                                                let room = rooms.borrow().get(&key).copied();
-                                                // In line after it, a deleted message's chip, or a draft's.
-                                                let chip = state_chip(t, header, mail.listed_in);
-                                                let chip_w = state_word(header, mail.listed_in)
-                                                    .map_or(0., |(_, word, _)| {
-                                                        8. + 27. + 7.5 * word.chars().count() as f32
-                                                    });
+                                                let room =
+                                                    self.address_room.borrow().get(&key).copied();
                                                 let shown = match room {
-                                                    Some(room) => fit_meta(
-                                                        &header.from.address,
-                                                        room - chip_w,
-                                                        cx,
-                                                    ),
+                                                    Some(room) => {
+                                                        fit_meta(&header.from.address, room, cx)
+                                                    }
                                                     None => header.from.address.clone(),
                                                 };
                                                 div()
@@ -4415,34 +4428,17 @@ impl Nimbra {
                                                     .min_w(dp(0.))
                                                     .overflow_hidden()
                                                     .whitespace_nowrap()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(dp(8.))
                                                     .child(meta(shown, t.text3))
-                                                    .children(chip)
-                                                    .child(
-                                                        gpui::canvas(
-                                                            move |bounds, window, _| {
-                                                                let width =
-                                                                    from_screen(bounds.size.width);
-                                                                let old = rooms
-                                                                    .borrow_mut()
-                                                                    .insert(key, width);
-                                                                if old.is_none_or(|old| {
-                                                                    (old - width).abs() > 0.5
-                                                                }) {
-                                                                    window.refresh();
-                                                                }
-                                                            },
-                                                            |_, _, _, _| {},
-                                                        )
-                                                        .absolute()
-                                                        .size_full(),
-                                                    )
+                                                    .child(self.measure_room(key))
                                             },
                                         )
-                                    }),
-                            )
+                                    });
+                                match chip {
+                                    Some(chip) => before_chip(words, chip, index, t)
+                                        .child(self.measure_room(room_at.clone())),
+                                    None => words,
+                                }
+                            })
                             .child(
                                 div()
                                     .id(("recipients", index))
@@ -6715,6 +6711,26 @@ impl Nimbra {
             .children(history)
     }
 
+    /// Keeps the width of the element it is in, as it was last drawn, as `address_room`'s
+    /// `key`; drawn again when that changed.
+    fn measure_room(&self, key: String) -> impl IntoElement + use<> {
+        let rooms = self.address_room.clone();
+        gpui::canvas(
+            move |bounds, window, _| {
+                let width = from_screen(bounds.size.width);
+                let old = rooms.borrow_mut().insert(key, width);
+                if old.is_none_or(|old| (old - width).abs() > 0.5) {
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
     /// The message of `mail` that Edit draft opens, by its place (0 the latest, k + 1 is
     /// `earlier[k]`): its newest draft, in whichever mailbox. In Drafts the latest message
     /// when none says it is one (kept before `Header::draft` was). None in Scheduled, whose
@@ -7621,11 +7637,12 @@ fn state_word(
 /// A chip on a message that is not simply one of the conversation: it is elsewhere (in Trash
 /// or Spam, where the conversation is listed outside them), as its banner says, or it was
 /// never sent. That one has the composer's accent: a draft looks just like the user's sent
-/// messages otherwise.
+/// messages otherwise. Without its word (`worded`) in a pane too narrow for it.
 fn state_chip(
     t: &Theme,
     header: &crate::data::Header,
     listed_in: Option<mail::Bin>,
+    worded: bool,
 ) -> Option<Div> {
     let (name, word, draft) = state_word(header, listed_in)?;
     let (ink, words) = if draft {
@@ -7639,13 +7656,63 @@ fn state_chip(
             .flex_none()
             .items_center()
             .gap(dp(4.))
-            .px(dp(6.))
+            .pl(dp(6.))
+            // The icon has a blank edge of its own; the word has none.
+            .pr(dp(if worded { 7. } else { 6. }))
             .h(dp(18.))
             .rounded(dp(5.))
             .bg(ink.opacity(0.14))
             .child(icon(name, 11., ink))
-            .child(mono(word, words)),
+            .when(worded, |d| d.child(mono(word, words))),
     )
+}
+
+/// The least of a message's name that shows beside its chip's word.
+const CHIP_NAME: f32 = 40.;
+
+/// The space on each side of a message's chip: to its name, and to the buttons.
+const CHIP_ROOM: f32 = 8.;
+
+/// Whether a chip saying `word` has room for it in `room`, with some of the name before it.
+fn chip_worded(word: &str, room: f32, cx: &App) -> bool {
+    // Its padding, icon and gap; medium runs a little wider than what is measured.
+    let chip = 28. + text_width(word, 11., crate::theme::MONO, cx) * 1.07;
+    chip + CHIP_ROOM + CHIP_NAME <= room
+}
+
+/// How wide a message's name and address fade out in front of its chip.
+const CHIP_FADE: f32 = 32.;
+
+/// Message `index`'s name and address (`words`) with its `chip` right after them. With no room for
+/// all of it the chip stays whole and the words fade out in front of it.
+fn before_chip(words: Div, chip: Div, index: usize, t: &Theme) -> Div {
+    // Only says how much of the words is cut (`erase::fade_at`): they never scroll.
+    let cut = gpui::ScrollHandle::new();
+    let width = |w: f32| f32::from(crate::ui::to_screen(w));
+    div()
+        .flex()
+        .items_center()
+        .gap(dp(CHIP_ROOM))
+        .relative()
+        .min_w(dp(0.))
+        // The header leaves 12 before the buttons.
+        .mr(dp(CHIP_ROOM - 12.))
+        // Never under them, however narrow the pane.
+        .overflow_hidden()
+        .child(
+            words
+                .id(("message-words", index))
+                .relative()
+                .track_scroll(&cut)
+                .child(crate::erase::fade_at(
+                    crate::erase::Edge::Right,
+                    width(CHIP_FADE),
+                    8.,
+                    t.surface,
+                    cut,
+                )),
+        )
+        .child(chip)
 }
 
 /// How many details chips go on each line, given their widths (without a copy button) and
@@ -8985,6 +9052,14 @@ mod tests {
 
     fn own_texts(blocks: &[Block]) -> Vec<&str> {
         own_part(blocks).iter().map(|b| b.text.as_str()).collect()
+    }
+
+    #[gpui::test]
+    fn a_chip_keeps_its_word_only_with_room_for_some_of_the_name(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            assert!(chip_worded("Draft", 300., cx));
+            assert!(!chip_worded("Draft", 60., cx));
+        });
     }
 
     #[test]
